@@ -2,23 +2,22 @@
 
 ## 组长首次设置
 
-创建GitHub/GitLab/Gitee空仓库，避免同时自动生成另一份README。
-本地仓库已有main初始提交；把下方URL替换为实际仓库地址后执行：
+组内远程仓库：https://github.com/xianyu925/benchmark_hw 。
+本地已配置origin和main分支；检查地址并同步：
 
 ```powershell
 cd D:\project\verifyflow-bench
-git remote add origin "https://github.com/YOUR_TEAM/verifyflow-bench.git"
+git remote -v
 git push -u origin main
 ```
 
-邀请其他三位成员加入。现有demo没有绑定远程地址或自动推送。
-如果origin已经存在，先`git remote -v`确认，再由组长按实际地址设置。
+组长在仓库设置中邀请其他三位成员加入。推送是否完成以终端返回及远程仓库内容为准。
 
 ## 其他成员首次获取
 
 ```powershell
 cd D:\project
-git clone "https://github.com/YOUR_TEAM/verifyflow-bench.git"
+git clone "https://github.com/xianyu925/benchmark_hw.git" verifyflow-bench
 cd verifyflow-bench
 python -m bench validate
 python -m bench reference --all

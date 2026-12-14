@@ -105,7 +105,7 @@ python -m bench report --config experiments/team-baseline.json --out results/lat
 ## Git协作与证据同步
 
 此项目可以作为独立Git仓库使用。首次远程建仓、成员clone、分支、PR和冲突处理见
-[Git协作指南](docs/GIT_WORKFLOW.md)。当前远程地址由组长按实际平台设置。
+[Git协作指南](docs/GIT_WORKFLOW.md)。远程仓库为 https://github.com/xianyu925/benchmark_hw 。
 
 `runs/` 默认不提交Git。需要分享某次完成的实验时：
 
