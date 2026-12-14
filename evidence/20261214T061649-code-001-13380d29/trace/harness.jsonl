@@ -1,0 +1,4 @@
+{"time": "2026-12-14T06:16:49.807218+00:00", "source": "harness", "event": "prepared", "task_id": "code-001", "mode": "reference"}
+{"time": "2026-12-14T06:16:49.808636+00:00", "source": "harness", "event": "process_started", "mode": "reference"}
+{"time": "2026-12-14T06:16:49.990804+00:00", "source": "harness", "event": "process_finished", "exit_code": 0, "timed_out": false, "elapsed_seconds": 0.168}
+{"time": "2026-12-14T06:16:51.322541+00:00", "source": "harness", "event": "evaluated", "checker_status": "ok", "checker_success": true}

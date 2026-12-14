@@ -1,0 +1,15 @@
+{
+  "prompt.md": "e0b9673f2e3aa292f2278b1498c6ac3ce5adc605db5de1534c9f015188a1bdf8",
+  "public_task.json": "1c46f2e18bb9224be359a3b1f3089e52f92784355de14086c7a571c0a9beae1f",
+  "result.json": "32bf5f59359d1dc979d30dfc22510e9f4159c70811621064dbf933f568ceeeb3",
+  "run.json": "34cf32d6bfc6fbae4b902d375ea711b834df91ec66ade849b2dbcd330b6ba428",
+  "service.json": "541659a01d0bd701ff3e0cecfb552de75ec7c3d0412f299fdb2c09c164cdb5e4",
+  "trace/checker.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/harness.jsonl": "34748cd688fcb2b7723fe67e3f223727a12241fa73b438de93f76314b0634938",
+  "trace/reference.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/reference.stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/service.log": "d01661008fcba9f0149b985a57edbe588249cfc505dd0320327a96492d9c03ce",
+  "workspace/API.md": "1bbb2f86c19d689d0c5b67b940090ca53470f4bbaca517a1e10bbd9afa1e32d9",
+  "workspace/events.jsonl": "34ba207b816e52754912f98a2ecf37229779de5699e144325877c965b0a74cba",
+  "workspace/state.json": "6c8f9cfd9d1b257a066c7f5853bbf7f92169f749808a219c5dd9aacd33763ca7"
+}

@@ -1,0 +1,13 @@
+{
+  "prompt.md": "863d8eba66ad6bcbd488bc5124cdf3c7692b3371d68393791a3e1c544f9b5869",
+  "public_task.json": "d7cb65cf757383f030d532b5847e0c8dcbc8fc54eb5666d7d94411229e3314fd",
+  "result.json": "f46ae2dd68713d5e08db68f8b8e684be16fa0731ab052054bbfc085f643bc201",
+  "run.json": "55aa75745b342efb35840bb15d0be176e849bb86d60ee7f8d626dbe92bc0c540",
+  "trace/checker.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/harness.jsonl": "486c8b846fdaed2c8466992327b47a601cb737167a377bed14bfeda378dc65a9",
+  "trace/reference.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/reference.stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "workspace/assets.sqlite": "786d393be922e0482fedf14440cd8e680c48fd1e9b308f7c11613f850ded8d30",
+  "workspace/migration.sql": "fd9054f3876d59971e69c88448c7272e2658400d5d94d2c72527236dc3ee2ff4",
+  "workspace/README.txt": "058d88b1fb51361e0d4bb0f032a3650a7461460b42c010ec5728ee5ab2b57713"
+}

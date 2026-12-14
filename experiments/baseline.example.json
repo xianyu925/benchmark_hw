@@ -1,0 +1,24 @@
+{
+  "model": "REPLACE_WITH_COURSE_MODEL",
+  "model_version": "REPLACE_WITH_EXACT_MODEL_VERSION",
+  "provider": "REPLACE_WITH_PROVIDER",
+  "agent_framework": "REPLACE_WITH_COURSE_AGENT_FRAMEWORK",
+  "agent_framework_version": "REPLACE_WITH_COMMIT_OR_VERSION",
+  "temperature": 0,
+  "seed": null,
+  "budget_seconds": 600,
+  "tool_permissions": {
+    "filesystem": "prepared_workspace_only; enforced by the agent framework",
+    "network": "loopback_only",
+    "browser": "browser tasks only",
+    "business_api": "api tasks only"
+  },
+  "command": [
+    "{python}",
+    "REPLACE_WITH_ABSOLUTE_PATH_TO_AGENT_ADAPTER",
+    "--workspace", "{workspace}",
+    "--prompt", "{prompt}",
+    "--trace", "{trace}",
+    "--base-url", "{base_url}"
+  ]
+}

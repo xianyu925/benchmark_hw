@@ -1,0 +1,5 @@
+{"method": "GET", "path": "/api/items", "query": {}, "body": {}, "status": 200}
+{"method": "POST", "path": "/api/reservations", "query": {}, "body": {"request_id": "req-demo", "lab_id": "LAB-A", "item": "microscope", "quantity": 1}, "status": 503}
+{"method": "GET", "path": "/api/reservations", "query": {"request_id": ["req-demo"]}, "body": {}, "status": 200}
+{"method": "POST", "path": "/api/reservations/r-2/confirm", "query": {}, "body": {}, "status": 200}
+{"method": "GET", "path": "/api/reservations", "query": {"request_id": ["req-demo"]}, "body": {}, "status": 200}

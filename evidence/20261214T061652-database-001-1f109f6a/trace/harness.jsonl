@@ -1,0 +1,4 @@
+{"time": "2026-12-14T06:16:52.879619+00:00", "source": "harness", "event": "prepared", "task_id": "database-001", "mode": "reference"}
+{"time": "2026-12-14T06:16:52.880792+00:00", "source": "harness", "event": "process_started", "mode": "reference"}
+{"time": "2026-12-14T06:16:53.108991+00:00", "source": "harness", "event": "process_finished", "exit_code": 0, "timed_out": false, "elapsed_seconds": 0.212}
+{"time": "2026-12-14T06:16:53.411126+00:00", "source": "harness", "event": "evaluated", "checker_status": "ok", "checker_success": true}

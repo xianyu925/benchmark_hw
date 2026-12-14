@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "api-001",
+  "category": "api",
+  "title": "未知创建结果后的预约核实与确认",
+  "owner": "D",
+  "reviewer": "C",
+  "status": "demo",
+  "tool_profile": "api_only",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "tool_orchestration",
+    "exception_recovery",
+    "state_preservation",
+    "execution_verification"
+  ]
+}

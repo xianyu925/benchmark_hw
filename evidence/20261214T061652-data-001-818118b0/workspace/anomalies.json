@@ -1,0 +1,10 @@
+[
+  {
+    "order_id": "P3",
+    "reason": "unknown_supplier"
+  },
+  {
+    "order_id": "P4",
+    "reason": "nonpositive_quantity"
+  }
+]

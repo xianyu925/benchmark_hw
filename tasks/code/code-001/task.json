@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "code-001",
+  "category": "code",
+  "title": "跨模块处理零值与默认折扣",
+  "owner": "A",
+  "reviewer": "D",
+  "status": "demo",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "constraint_following",
+    "cross_file_reasoning",
+    "execution_verification"
+  ]
+}

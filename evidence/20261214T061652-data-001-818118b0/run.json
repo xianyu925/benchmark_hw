@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "run_id": "20261214T061652-data-001-818118b0",
+  "task_id": "data-001",
+  "task_sha256": "bf4ce37757ca43c91038584801583bf432ebe7e885bb0d08ee3b953759208198",
+  "created_at": "2026-12-14T06:16:52.215978+00:00",
+  "mode": "reference",
+  "status": "evaluated",
+  "config": null,
+  "harness_sha256": "b350c9f4d8a1fbd414798c9f34fcc32299350dffe16bef1cfa9ff9fa5473171a",
+  "git_commit": null,
+  "environment": {
+    "python": "3.13.5 | packaged by Anaconda, Inc. | (main, Jun 12 2025, 16:37:03) [MSC v.1929 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26300-SP0"
+  },
+  "config_sha256": null,
+  "execution": {
+    "exit_code": 0,
+    "timed_out": false,
+    "elapsed_seconds": 0.2
+  }
+}

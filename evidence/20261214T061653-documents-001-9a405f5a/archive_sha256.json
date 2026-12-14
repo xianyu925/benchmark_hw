@@ -1,0 +1,14 @@
+{
+  "prompt.md": "a3602c3c20ed864f39540725463831a1255d36df67579600fb98b56b5732b99f",
+  "public_task.json": "d0bedb75eb037e8b418eef59a39b766aba381678bac00030ddeab8e8b725c767",
+  "result.json": "d0ddeee9b9e3487834534bbb271c09c8f3b7943dd02ac73f122dd8eac9d438a5",
+  "run.json": "a3685af04750e78ed34e7e993fb9a29492d5f39428ee0a63a678245568a625e6",
+  "trace/checker.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/harness.jsonl": "50cf836e509e107e69a7719fd436e4a52741269be028700ff604058818cfa335",
+  "trace/reference.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/reference.stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "workspace/decisions.json": "aee8c07c89fa07fac3f352870a88785280f2c9ec45d3246a154a45ccc104dead",
+  "workspace/requests.json": "4a9c852042b0b328a9b5b313ccfed1653ebf7587874625eac6395c34f77ba4ff",
+  "workspace/rules_v1.md": "dcc7768b562d4e6f8de8d11f360f90c0f28e87d2201cb51911ec8fef50766d18",
+  "workspace/rules_v2.md": "f23a48c2a82488e9c2d92ea80070d88011923428892a2cd88455b9e6465ef7fa"
+}

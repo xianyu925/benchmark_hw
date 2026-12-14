@@ -1,0 +1,70 @@
+{
+  "horizon": 7,
+  "availability": {
+    "Lin": [
+      0,
+      6
+    ],
+    "Chen": [
+      0,
+      7
+    ]
+  },
+  "maintenance": {
+    "M1": [
+      [
+        2,
+        3
+      ]
+    ]
+  },
+  "tasks": [
+    {
+      "id": "prep",
+      "duration": 1,
+      "person": "Lin",
+      "rooms": [
+        "R1"
+      ],
+      "equipment": null,
+      "after": []
+    },
+    {
+      "id": "assay-a",
+      "duration": 2,
+      "person": "Lin",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": "M1",
+      "after": [
+        "prep"
+      ]
+    },
+    {
+      "id": "assay-b",
+      "duration": 2,
+      "person": "Chen",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": "M1",
+      "after": []
+    },
+    {
+      "id": "report",
+      "duration": 1,
+      "person": "Chen",
+      "rooms": [
+        "R2"
+      ],
+      "equipment": null,
+      "after": [
+        "assay-a",
+        "assay-b"
+      ]
+    }
+  ]
+}

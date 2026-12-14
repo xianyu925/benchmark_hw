@@ -1,0 +1,4 @@
+{"time": "2026-12-14T06:16:53.602322+00:00", "source": "harness", "event": "prepared", "task_id": "documents-001", "mode": "reference"}
+{"time": "2026-12-14T06:16:53.603636+00:00", "source": "harness", "event": "process_started", "mode": "reference"}
+{"time": "2026-12-14T06:16:53.844978+00:00", "source": "harness", "event": "process_finished", "exit_code": 0, "timed_out": false, "elapsed_seconds": 0.23}
+{"time": "2026-12-14T06:16:54.034433+00:00", "source": "harness", "event": "evaluated", "checker_status": "ok", "checker_success": true}

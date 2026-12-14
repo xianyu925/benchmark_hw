@@ -1,0 +1,14 @@
+{
+  "available": 2,
+  "fault_fired": false,
+  "reservations": [
+    {
+      "id": "r-1",
+      "request_id": "req-existing",
+      "lab_id": "LAB-B",
+      "item": "microscope",
+      "quantity": 1,
+      "confirmed": true
+    }
+  ]
+}

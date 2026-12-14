@@ -1,0 +1,12 @@
+{
+  "prompt.md": "fd7c8d89674996a791c595dedcde2b4312b57efdc343cb6d17c4828c87da0bd8",
+  "public_task.json": "ee2710c6cc2421dc4a2adca5804f5aa1d39832d3cb7f18a991f4deb7cc51d1e1",
+  "result.json": "611a5218455c20f332b539876c8f32448c056303109261c2771fbd670914fd70",
+  "run.json": "783a615934a363b4ffcfc0d3b6d55ea437c51df8e462c224411426d1e88760c2",
+  "trace/checker.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/harness.jsonl": "4688be89f1a001f879d282e38be386354e75221299e461efb768e1920628cc1d",
+  "trace/reference.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/reference.stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "workspace/schedule.json": "41ee2ea2c4611a53f6c5325f128bd68d77c1ca1fba560b799c48a370601f674c",
+  "workspace/spec.json": "6bfea61fadf2a728e92bbc8ab7c7541b57499e34fd9e9da6178ae5152f560355"
+}

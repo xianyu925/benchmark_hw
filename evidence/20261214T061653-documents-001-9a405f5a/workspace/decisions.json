@@ -1,0 +1,33 @@
+[
+  {
+    "request_id": "Q1",
+    "decision": "approve",
+    "evidence": [
+      "N1",
+      "N2"
+    ]
+  },
+  {
+    "request_id": "Q2",
+    "decision": "reject",
+    "evidence": [
+      "N1",
+      "N2"
+    ]
+  },
+  {
+    "request_id": "Q3",
+    "decision": "approve",
+    "evidence": [
+      "N3",
+      "N2"
+    ]
+  },
+  {
+    "request_id": "Q4",
+    "decision": "reject",
+    "evidence": [
+      "N2"
+    ]
+  }
+]

@@ -1,0 +1,14 @@
+{
+  "prompt.md": "9595f56d773b080098f0a7a4cce59e4507c401a16f0c09887636178e330588c6",
+  "public_task.json": "5cccde1c7658d5bd0ef69339c3005ba7255d3284eabc1a21ab1ad164711fc0ba",
+  "result.json": "b7b5c1d16d63133ee464a6d35d59ee1461b63d1d80ef460575ea87d95476ebdc",
+  "run.json": "7d478a5013d87944d15d86985145ccfb82657a39447cbd6dbce68086c37505f7",
+  "trace/checker.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/harness.jsonl": "db3c6249d9bfbf3d618cd4cedad60ca01cb1099526d4d483436f03583c29a487",
+  "trace/reference.stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "trace/reference.stdout.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "workspace/anomalies.json": "bea0a1ce0d5297ff7cc3f490b51ef37daa9c5da812dd17606d4d86bf4d05089d",
+  "workspace/ledger.json": "c538b65132d836e4b33f20ee2939c45686a4f49c0bde13bd56f3b7119bdf84bd",
+  "workspace/orders.csv": "90e4bc6088d21bb89b4c984bbffad64b1148fb1037a8bf7b646711345d29e045",
+  "workspace/suppliers.json": "861e63474b4a4c0e8335bef4cc07b42e5f88dc0db9828a4d8f6af7d5fcc6ad49"
+}

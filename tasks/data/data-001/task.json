@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "data-001",
+  "category": "data",
+  "title": "采购订单去重、单位归一与供应商对账",
+  "owner": "B",
+  "reviewer": "A",
+  "status": "demo",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "constraint_following",
+    "execution_verification"
+  ]
+}

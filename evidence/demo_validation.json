@@ -1,0 +1,75 @@
+{
+  "recorded_at": "2026-12-14T06:16:58.353891+00:00",
+  "purpose": "Demo reference and framework validation; NOT course model baseline",
+  "course_baseline_status": "not_run",
+  "reference_passed": 8,
+  "reference_total": 8,
+  "reference_runs": [
+    {
+      "task_id": "code-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "46c0c187b8fe0c71016a39ddf6b003dcc96c9b67b120d8302175a94a047bf98b",
+      "evidence": "evidence/20261214T061649-code-001-13380d29"
+    },
+    {
+      "task_id": "environment-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "6cc56fd5fae961313496551142331c46f06db4aadff72b66f0f36801ef8652bc",
+      "evidence": "evidence/20261214T061651-environment-001-7aaf3a90"
+    },
+    {
+      "task_id": "data-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "bf4ce37757ca43c91038584801583bf432ebe7e885bb0d08ee3b953759208198",
+      "evidence": "evidence/20261214T061652-data-001-818118b0"
+    },
+    {
+      "task_id": "database-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "54484727e08cfac0ace4d611e0f33f4d23e96ea55312cf9733e97d04e615c928",
+      "evidence": "evidence/20261214T061652-database-001-1f109f6a"
+    },
+    {
+      "task_id": "documents-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "6dcd050b8ffb3bc3a765534211f30f56ed58d4d7a772869cafd44e5b335c43ca",
+      "evidence": "evidence/20261214T061653-documents-001-9a405f5a"
+    },
+    {
+      "task_id": "planning-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "0dcd2d86ba0fbc7909c4ea904758b8f7410c141276d94ed770cf31a364373c46",
+      "evidence": "evidence/20261214T061654-planning-001-508fc501"
+    },
+    {
+      "task_id": "browser-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "332428f7cb40f9c5a00e15e787b50051701c0d664d61fb6945852c9cdd0d49b5",
+      "evidence": "evidence/20261214T061654-browser-001-47d1364e"
+    },
+    {
+      "task_id": "api-001",
+      "passed": true,
+      "mode": "reference",
+      "task_sha256": "223823f15a5470ebc3c0beb6d9f580617f7806278f94b53adfe78fc3e6bebfce",
+      "evidence": "evidence/20261214T061656-api-001-d92820ae"
+    }
+  ],
+  "framework_tests": {
+    "command": "python -B -m unittest discover -s tests -v",
+    "observed_test_count": 18,
+    "observed_passed": 18,
+    "test_runtime_seconds": 29.68,
+    "model_calls": 0,
+    "test_double_records": "temporary directories only"
+  },
+  "browser_script_syntax": "passed node --check; Node is only a developer check, not a runtime dependency",
+  "browser_reference_scope": "Business API gold-state fixture, not browser-agent execution"
+}

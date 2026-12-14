@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "documents-001",
+  "category": "documents",
+  "title": "应用制度修订与例外条款审核申请",
+  "owner": "C",
+  "reviewer": "B",
+  "status": "demo",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "rule_reasoning",
+    "constraint_following"
+  ]
+}

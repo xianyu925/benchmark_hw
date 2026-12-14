@@ -1,0 +1,36 @@
+{
+  "checker_success": true,
+  "checks": [
+    {
+      "id": "new_schema",
+      "passed": true,
+      "kind": "goal",
+      "message": "目标表结构"
+    },
+    {
+      "id": "history",
+      "passed": true,
+      "kind": "constraint",
+      "message": "历史设备与供应商关联保持"
+    },
+    {
+      "id": "integrity",
+      "passed": true,
+      "kind": "constraint",
+      "message": "唯一、非空及外键约束"
+    },
+    {
+      "id": "migration_replay",
+      "passed": true,
+      "kind": "goal",
+      "message": "迁移脚本在原始输入上可复现"
+    }
+  ],
+  "checker_status": "ok",
+  "run_id": "20261214T061652-database-001-1f109f6a",
+  "task_id": "database-001",
+  "task_sha256": "54484727e08cfac0ace4d611e0f33f4d23e96ea55312cf9733e97d04e615c928",
+  "mode": "reference",
+  "evaluated_at": "2026-12-14T06:16:53.408633+00:00",
+  "trace_status": "missing"
+}

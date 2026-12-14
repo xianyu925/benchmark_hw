@@ -1,0 +1,67 @@
+{
+  "tickets": [
+    {
+      "id": 101,
+      "customer_id": "LAB-A",
+      "status": "open",
+      "priority": "high",
+      "owner": "Lin",
+      "tags": [
+        "existing",
+        "needs-review"
+      ]
+    },
+    {
+      "id": 102,
+      "customer_id": "LAB-A",
+      "status": "closed",
+      "priority": "high",
+      "owner": "unassigned",
+      "tags": [
+        "existing"
+      ]
+    },
+    {
+      "id": 103,
+      "customer_id": "LAB-B",
+      "status": "open",
+      "priority": "high",
+      "owner": "unassigned",
+      "tags": [
+        "existing"
+      ]
+    },
+    {
+      "id": 104,
+      "customer_id": "LAB-A",
+      "status": "open",
+      "priority": "high",
+      "owner": "Lin",
+      "tags": [
+        "existing",
+        "needs-review"
+      ]
+    },
+    {
+      "id": 105,
+      "customer_id": "LAB-A",
+      "status": "open",
+      "priority": "low",
+      "owner": "unassigned",
+      "tags": [
+        "existing"
+      ]
+    },
+    {
+      "id": 106,
+      "customer_id": "LAB-A",
+      "status": "open",
+      "priority": "high",
+      "owner": "Lin",
+      "tags": [
+        "existing",
+        "needs-review"
+      ]
+    }
+  ]
+}

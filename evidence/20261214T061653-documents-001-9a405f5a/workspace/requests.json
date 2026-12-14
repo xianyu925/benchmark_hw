@@ -1,0 +1,34 @@
+[
+  {
+    "request_id": "Q1",
+    "date": "2026-11-10",
+    "days": 3,
+    "trained": true,
+    "qualified": true,
+    "special_permit": false
+  },
+  {
+    "request_id": "Q2",
+    "date": "2026-11-10",
+    "days": 4,
+    "trained": true,
+    "qualified": true,
+    "special_permit": false
+  },
+  {
+    "request_id": "Q3",
+    "date": "2026-11-10",
+    "days": 5,
+    "trained": true,
+    "qualified": true,
+    "special_permit": true
+  },
+  {
+    "request_id": "Q4",
+    "date": "2026-11-10",
+    "days": 2,
+    "trained": false,
+    "qualified": true,
+    "special_permit": true
+  }
+]

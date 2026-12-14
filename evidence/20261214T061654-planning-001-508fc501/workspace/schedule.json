@@ -1,0 +1,22 @@
+[
+  {
+    "task_id": "prep",
+    "start": 0,
+    "room": "R1"
+  },
+  {
+    "task_id": "assay-b",
+    "start": 0,
+    "room": "R2"
+  },
+  {
+    "task_id": "assay-a",
+    "start": 3,
+    "room": "R1"
+  },
+  {
+    "task_id": "report",
+    "start": 5,
+    "room": "R2"
+  }
+]

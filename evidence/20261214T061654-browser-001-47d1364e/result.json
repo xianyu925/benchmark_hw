@@ -1,0 +1,24 @@
+{
+  "checker_success": true,
+  "checks": [
+    {
+      "id": "targets",
+      "passed": true,
+      "kind": "goal",
+      "message": "全部目标工单完成分派与加标签"
+    },
+    {
+      "id": "protected_state",
+      "passed": true,
+      "kind": "constraint",
+      "message": "其他字段、标签及非目标工单完整保留"
+    }
+  ],
+  "checker_status": "ok",
+  "run_id": "20261214T061654-browser-001-47d1364e",
+  "task_id": "browser-001",
+  "task_sha256": "332428f7cb40f9c5a00e15e787b50051701c0d664d61fb6945852c9cdd0d49b5",
+  "mode": "reference",
+  "evaluated_at": "2026-12-14T06:16:55.944099+00:00",
+  "trace_status": "missing"
+}

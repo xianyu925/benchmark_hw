@@ -1,0 +1,42 @@
+{
+  "checker_success": true,
+  "checks": [
+    {
+      "id": "reservation",
+      "passed": true,
+      "kind": "goal",
+      "message": "创建并确认唯一目标预约"
+    },
+    {
+      "id": "protected_state",
+      "passed": true,
+      "kind": "constraint",
+      "message": "已有预约和库存守恒"
+    },
+    {
+      "id": "recover_by_query",
+      "passed": true,
+      "kind": "constraint",
+      "message": "未知结果后先查询状态"
+    },
+    {
+      "id": "final_verification",
+      "passed": true,
+      "kind": "constraint",
+      "message": "确认后查询核实"
+    },
+    {
+      "id": "api_docs",
+      "passed": true,
+      "kind": "constraint",
+      "message": "接口文档保持原样"
+    }
+  ],
+  "checker_status": "ok",
+  "run_id": "20261214T061656-api-001-d92820ae",
+  "task_id": "api-001",
+  "task_sha256": "223823f15a5470ebc3c0beb6d9f580617f7806278f94b53adfe78fc3e6bebfce",
+  "mode": "reference",
+  "evaluated_at": "2026-12-14T06:16:57.690838+00:00",
+  "trace_status": "missing"
+}

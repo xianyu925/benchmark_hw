@@ -1,0 +1,6 @@
+{
+  "data_path": "catalog.json",
+  "route_prefix": "/v0",
+  "read_enabled": false,
+  "audit_enabled": true
+}

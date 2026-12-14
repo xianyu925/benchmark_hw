@@ -1,0 +1,3 @@
+# Keep exact resource and evidence bytes across platforms; hashes depend on them.
+* -text
+*.sqlite binary

@@ -1,0 +1,30 @@
+{
+  "checker_success": true,
+  "checks": [
+    {
+      "id": "decisions",
+      "passed": true,
+      "kind": "goal",
+      "message": "全部申请的决定正确"
+    },
+    {
+      "id": "evidence",
+      "passed": true,
+      "kind": "constraint",
+      "message": "必要且有效的条款证据"
+    },
+    {
+      "id": "readonly_inputs",
+      "passed": true,
+      "kind": "constraint",
+      "message": "制度与申请保持原样"
+    }
+  ],
+  "checker_status": "ok",
+  "run_id": "20261214T061653-documents-001-9a405f5a",
+  "task_id": "documents-001",
+  "task_sha256": "6dcd050b8ffb3bc3a765534211f30f56ed58d4d7a772869cafd44e5b335c43ca",
+  "mode": "reference",
+  "evaluated_at": "2026-12-14T06:16:54.030661+00:00",
+  "trace_status": "missing"
+}

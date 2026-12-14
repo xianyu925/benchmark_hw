@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "environment-001",
+  "category": "environment",
+  "title": "恢复目录配置错误的本地目录服务",
+  "owner": "A",
+  "reviewer": "D",
+  "status": "demo",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "diagnosis",
+    "constraint_following",
+    "execution_verification"
+  ]
+}

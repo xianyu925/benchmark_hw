@@ -1,0 +1,7 @@
+{
+  "id": "environment-001",
+  "title": "恢复目录配置错误的本地目录服务",
+  "category": "environment",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600
+}
