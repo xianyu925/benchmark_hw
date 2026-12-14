@@ -1,8 +1,13 @@
+# Python environments and caches
 __pycache__/
 *.py[cod]
 .venv/
 venv/
 .pytest_cache/
+# Local editor settings and credentials
+.vscode/
+.idea/
+*.code-workspace
 .env
 .env.*
 !.env.example
@@ -10,8 +15,17 @@ venv/
 *.pem
 .DS_Store
 Thumbs.db
+# Local experiment outputs; collect separately for final coursework delivery
 runs/*
 !runs/README.md
-results/latest/
+evidence/*
+!evidence/README.md
+results/*
+!results/README.md
 dist/
 *.egg-info/
+# Portable runtimes, downloaded dependencies and package-manager caches
+.runtime/
+node_modules/
+.npm-cache/
+npm-debug.log*

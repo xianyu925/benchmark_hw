@@ -4,7 +4,6 @@
   "category": "api",
   "title": "未知创建结果后的预约核实与确认",
   "owner": "D",
-  "reviewer": "C",
   "status": "demo",
   "tool_profile": "api_only",
   "agent_budget_seconds": 600,

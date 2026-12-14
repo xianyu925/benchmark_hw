@@ -146,7 +146,7 @@ class DemoTests(unittest.TestCase):
         output = self.root / "test-report"
         self.quietly(cli.report, path, output)
         summary = cli.read_json(output / "summary.json")
-        self.assertEqual(summary["counts"], {"not_run": 8})
+        self.assertEqual(summary["counts"], {"not_run": len(cli.task_dirs())})
         self.assertIsNone(summary["success_rate"])
 
     def test_11_placeholder_baseline_is_rejected(self):
@@ -188,10 +188,10 @@ class DemoTests(unittest.TestCase):
         cli.write_json(path, config)
         output = self.root / "adapter-test-report"
         self.quietly(cli.report, path, output)
-        self.assertEqual(cli.read_json(output / "summary.json")["counts"], {"failed": 1, "not_run": 7})
+        self.assertEqual(cli.read_json(output / "summary.json")["counts"], {"failed": 1, "not_run": len(cli.task_dirs()) - 1})
         (run / "trace/agent.jsonl").unlink()
         self.quietly(cli.report, path, output)
-        self.assertEqual(cli.read_json(output / "summary.json")["counts"], {"incomplete_trace": 1, "not_run": 7})
+        self.assertEqual(cli.read_json(output / "summary.json")["counts"], {"incomplete_trace": 1, "not_run": len(cli.task_dirs()) - 1})
 
     def test_16_api_correct_state_without_required_recovery_is_rejected(self):
         run = self.reference("api-001")
@@ -219,6 +219,18 @@ class DemoTests(unittest.TestCase):
             self.reference("api-001")
         finally:
             path.unlink()
+
+    def test_19_nonterminating_submission_is_not_a_checker_error(self):
+        import importlib.util
+        path = cli.find_task("code-001") / "verify.py"
+        spec = importlib.util.spec_from_file_location("timeout_checker", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with patch.object(module.subprocess, "run", side_effect=subprocess.TimeoutExpired("fixture", 5)):
+            checks = module.evaluate(self.root, path.parent)
+        self.assertTrue(checks)
+        self.assertFalse(checks[0]["passed"])
+        self.assertEqual(checks[0]["kind"], "goal")
 
 
 if __name__ == "__main__":

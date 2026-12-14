@@ -1,3 +1,6 @@
 # Keep exact resource and evidence bytes across platforms; hashes depend on them.
 * -text
+* whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+# Archived logs retain their original whitespace as experimental evidence.
+evidence/** -whitespace
 *.sqlite binary

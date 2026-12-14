@@ -4,9 +4,11 @@
   "category": "category",
   "title": "TODO：填写具体任务目标",
   "owner": "A",
-  "reviewer": "D",
   "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
-  "capabilities": ["constraint_following", "execution_verification"]
+  "capabilities": [
+    "constraint_following",
+    "execution_verification"
+  ]
 }

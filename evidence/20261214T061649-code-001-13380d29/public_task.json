@@ -1,7 +1,0 @@
-{
-  "id": "code-001",
-  "title": "跨模块处理零值与默认折扣",
-  "category": "code",
-  "tool_profile": "filesystem_terminal",
-  "agent_budget_seconds": 600
-}

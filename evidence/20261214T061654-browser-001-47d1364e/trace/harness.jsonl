@@ -1,5 +1,0 @@
-{"time": "2026-12-14T06:16:54.748491+00:00", "source": "harness", "event": "prepared", "task_id": "browser-001", "mode": "reference"}
-{"time": "2026-12-14T06:16:55.189343+00:00", "source": "harness", "event": "service_started", "base_url": "http://127.0.0.1:54609"}
-{"time": "2026-12-14T06:16:55.190099+00:00", "source": "harness", "event": "process_started", "mode": "reference"}
-{"time": "2026-12-14T06:16:55.681471+00:00", "source": "harness", "event": "process_finished", "exit_code": 0, "timed_out": false, "elapsed_seconds": 0.489}
-{"time": "2026-12-14T06:16:55.946374+00:00", "source": "harness", "event": "evaluated", "checker_status": "ok", "checker_success": true}

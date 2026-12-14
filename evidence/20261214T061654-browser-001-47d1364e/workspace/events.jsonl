@@ -1,2 +1,0 @@
-{"method": "GET", "path": "/tickets", "query": {}, "body": {}, "status": 200}
-{"method": "POST", "path": "/tickets/update", "query": {}, "body": {"ids": [101, 104, 106], "owner": "Lin", "add_tag": "needs-review"}, "status": 200}

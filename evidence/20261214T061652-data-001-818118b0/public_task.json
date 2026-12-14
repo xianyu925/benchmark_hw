@@ -1,7 +1,0 @@
-{
-  "id": "data-001",
-  "title": "采购订单去重、单位归一与供应商对账",
-  "category": "data",
-  "tool_profile": "filesystem_terminal",
-  "agent_budget_seconds": 600
-}

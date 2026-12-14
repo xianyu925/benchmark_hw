@@ -1,0 +1,23 @@
+{
+  "model": "deepseek-flash",
+  "model_version": "DeepSeek-V4.1-Flash-1017",
+  "provider": "deepseek-official",
+  "api_base_url": "https://api.deepseek.com",
+  "agent_framework": "DeepSeek Harness (dsh)",
+  "agent_framework_version": "0.3.0-rc.1",
+  "temperature": null,
+  "seed": null,
+  "reasoning_effort": "high",
+  "browser_channel": "msedge",
+  "budget_seconds": 600,
+  "tool_permissions": {
+    "filesystem": "DSH workspace-write; host reads are not OS-isolated; pilot needs trace review",
+    "terminal": "DSH platform shell under workspace-write; no approval escalation",
+    "network": "model provider plus host shell network; built-in web tools disabled",
+    "delegation": "disabled",
+    "browser": "Playwright browser tools only; task service origin only; native filesystem/terminal disabled",
+    "business_api": "task loopback service only; task documents only; native filesystem/terminal disabled"
+  },
+  "sampling_note": "temperature and seed use provider/DSH defaults; they are not overridden",
+  "command": ["{python}", "{repo}/examples/dsh_adapter.py", "--config", "{config}", "--workspace", "{workspace}", "--prompt", "{prompt}", "--trace", "{trace}", "--base-url", "{base_url}"]
+}

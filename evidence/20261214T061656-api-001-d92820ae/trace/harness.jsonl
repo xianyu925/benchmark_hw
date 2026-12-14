@@ -1,5 +1,0 @@
-{"time": "2026-12-14T06:16:56.422584+00:00", "source": "harness", "event": "prepared", "task_id": "api-001", "mode": "reference"}
-{"time": "2026-12-14T06:16:56.869339+00:00", "source": "harness", "event": "service_started", "base_url": "http://127.0.0.1:54616"}
-{"time": "2026-12-14T06:16:56.870078+00:00", "source": "harness", "event": "process_started", "mode": "reference"}
-{"time": "2026-12-14T06:16:57.412225+00:00", "source": "harness", "event": "process_finished", "exit_code": 0, "timed_out": false, "elapsed_seconds": 0.54}
-{"time": "2026-12-14T06:16:57.693935+00:00", "source": "harness", "event": "evaluated", "checker_status": "ok", "checker_success": true}

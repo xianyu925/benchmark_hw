@@ -16,10 +16,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CATEGORIES = {
-    "code": ("A", "D", 7), "environment": ("A", "D", 6),
-    "data": ("B", "A", 7), "database": ("B", "A", 6),
-    "documents": ("C", "B", 6), "planning": ("C", "B", 6),
-    "browser": ("D", "C", 6), "api": ("D", "C", 6),
+    "code": ("A", 7), "environment": ("A", 6),
+    "data": ("B", 7), "database": ("B", 6),
+    "documents": ("C", 6), "planning": ("C", 6),
+    "browser": ("D", 6), "api": ("D", 6),
 }
 PROFILES = {"filesystem_terminal", "browser_only", "api_only"}
 
@@ -46,6 +46,54 @@ def task_dirs():
     return sorted((ROOT / "tasks").glob("*/*/task.json"))
 
 
+def task_plan():
+    path = ROOT / "docs" / "task_plan.csv"
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        reader = csv.DictReader(stream)
+        if not {"task_id", "category", "owner", "status"} <= set(reader.fieldnames or []):
+            raise ValueError("task_plan.csv is missing required columns")
+        plan = {}
+        for row in reader:
+            category, task_id = row["category"], row["task_id"]
+            if category not in CATEGORIES or not re.fullmatch(re.escape(category) + r"-\d{3}", task_id):
+                raise ValueError(f"Invalid planned task: {task_id}")
+            if task_id in plan:
+                raise ValueError(f"Duplicate planned task: {task_id}")
+            if not isinstance(row.get("owner"), str) or not row["owner"].strip():
+                raise ValueError(f"Invalid planned assignment: {task_id}")
+            plan[task_id] = row
+    for category, (_, quota) in CATEGORIES.items():
+        if sum(r["category"] == category for r in plan.values()) != quota:
+            raise ValueError(f"task_plan.csv: {category} must have {quota} planned tasks")
+    return plan
+
+
+def progress(owner=None):
+    plan = task_plan()
+    actual = {read_json(p)["id"]: (p.parent, read_json(p)) for p in task_dirs()}
+    ids = list(plan) + sorted(set(actual) - set(plan))
+    rows = []
+    for task_id in ids:
+        task, meta = actual.get(task_id, (None, plan[task_id] if task_id in plan else {}))
+        if owner is not None and meta["owner"] != owner:
+            continue
+        status = meta["status"] if task else "planned"
+        rows.append({"task_id": task_id, "owner": meta["owner"], "status": status})
+    if owner is not None and not rows:
+        raise ValueError(f"No tasks assigned to owner {owner}")
+    print(f"{'task_id':18} {'owner':18} status")
+    for row in rows:
+        print(f"{row['task_id']:18} {row['owner']:18} {row['status']}")
+    for member in sorted({r["owner"] for r in rows}):
+        selected = [r for r in rows if r["owner"] == member]
+        print(f"{member}: assigned={len(selected)}, created={sum(r['status'] != 'planned' for r in selected)}, "
+              f"ready={sum(r['status'] == 'ready' for r in selected)}")
+    print("Task progress only. Baseline coverage is reported separately by bench report.")
+    return rows
+
+
 def find_task(task_id):
     if not re.fullmatch(r"[a-z]+-\d{3}", task_id):
         raise ValueError("Task ID must look like data-001")
@@ -68,8 +116,11 @@ def fingerprint(task):
 
 
 def harness_fingerprint():
-    return digest({p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                   for p in sorted((ROOT / "bench").glob("*.py"))})
+    files = list((ROOT / "bench").glob("*.py")) + list((ROOT / "examples").glob("*.py"))
+    for pattern in ("*.mjs", "package*.json"):
+        files += list((ROOT / "tools" / "dsh").glob(pattern))
+    return digest({p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in sorted(files)})
 
 
 def git_commit():
@@ -107,6 +158,8 @@ def prepare(task_id, mode="manual", config=None):
     if config:
         public["agent_budget_seconds"] = config["budget_seconds"]
     write_json(run / "public_task.json", public)
+    if config:
+        write_json(run / "baseline_config.json", config)
     record = {"schema_version": 1, "run_id": run_id, "task_id": task_id,
               "task_sha256": fingerprint(task), "created_at": now(), "mode": mode,
               "status": "prepared", "config": config,
@@ -264,6 +317,7 @@ def execute_run(task_id, mode, config=None):
                    BENCH_WORKSPACE=str(run / "workspace"), BENCH_PROMPT=str(run / "prompt.md"),
                    BENCH_TRACE=str(run / "trace" / "agent.jsonl"), BENCH_BASE_URL=base_url,
                    BENCH_TASK_ID=task_id, BENCH_TOOL_PROFILE=meta["tool_profile"],
+                   BENCH_BASELINE_CONFIG=str(run / "baseline_config.json"),
                    BENCH_PUBLIC_TASK=str(run / "public_task.json"))
         if mode == "reference":
             command = [sys.executable, "-B", str(task / "reference" / "solve.py"), str(run / "workspace")]
@@ -271,7 +325,8 @@ def execute_run(task_id, mode, config=None):
         else:
             replacements = {"workspace": str(run / "workspace"), "prompt": str(run / "prompt.md"),
                             "trace": str(run / "trace" / "agent.jsonl"), "base_url": base_url,
-                            "task_id": task_id, "python": sys.executable}
+                            "task_id": task_id, "python": sys.executable, "repo": str(ROOT),
+                            "config": str(run / "baseline_config.json")}
             command = []
             for part in config["command"]:
                 for key, value in replacements.items():
@@ -301,12 +356,19 @@ def execute_run(task_id, mode, config=None):
 
 def validate(submission=False):
     errors, warnings, seen = [], [], set()
+    try:
+        plan = task_plan()
+    except (OSError, ValueError) as exc:
+        errors.append(str(exc))
+        plan = {}
     paths = task_dirs()
     for path in paths:
         task = path.parent
         label = task.relative_to(ROOT).as_posix()
         try:
             meta = read_json(path)
+            if not isinstance(meta, dict):
+                raise ValueError("Task metadata must be an object")
             task_id, category = meta["id"], meta["category"]
             if task_id in seen:
                 raise ValueError("Duplicate task ID")
@@ -317,19 +379,25 @@ def validate(submission=False):
                 raise ValueError("Directory must match category / task ID")
             if meta.get("schema_version") != 1:
                 raise ValueError("Unsupported schema_version")
-            for key in ("title", "owner", "reviewer"):
+            for key in ("title", "owner"):
                 if not isinstance(meta.get(key), str) or not meta[key].strip():
                     raise ValueError(f"Missing {key}")
-            if meta["owner"] == meta["reviewer"]:
-                raise ValueError("Owner and reviewer must differ")
-            if meta.get("status") not in {"demo", "draft", "reviewed", "ready"}:
+            if plan:
+                if task_id not in plan:
+                    raise ValueError("Task is not in task_plan.csv")
+                if any(meta[key] != plan[task_id][key] for key in ("category", "owner")):
+                    raise ValueError("Task assignment differs from task_plan.csv")
+            if meta.get("status") not in {"demo", "draft", "ready"}:
                 raise ValueError("Invalid status")
             if meta.get("tool_profile") not in PROFILES:
                 raise ValueError("Invalid tool_profile")
             if type(meta.get("agent_budget_seconds")) is not int or meta["agent_budget_seconds"] <= 0:
                 raise ValueError("Invalid agent_budget_seconds")
-            if not isinstance(meta.get("capabilities"), list) or not meta["capabilities"]:
-                raise ValueError("capabilities must be a nonempty list")
+            capabilities = meta.get("capabilities")
+            if (not isinstance(capabilities, list) or not capabilities or
+                    not all(isinstance(c, str) and c.strip() for c in capabilities) or
+                    len(set(capabilities)) != len(capabilities)):
+                raise ValueError("capabilities must be a nonempty list of unique strings")
             for name in ("PROMPT.md", "verify.py", "reference/solve.py"):
                 if not (task / name).is_file():
                     raise ValueError(f"Missing {name}")
@@ -338,28 +406,21 @@ def validate(submission=False):
             source_files = [task / "verify.py", task / "reference" / "solve.py"]
             for source in source_files:
                 compile(source.read_text(encoding="utf-8-sig"), str(source), "exec")
-            todo = "TODO" in (task / "PROMPT.md").read_text(encoding="utf-8") or any(
+            todo = "TODO" in meta["title"] or "TODO" in (task / "PROMPT.md").read_text(encoding="utf-8") or any(
                 "TODO" in p.read_text(encoding="utf-8") for p in source_files)
             if todo:
-                if meta["status"] in {"reviewed", "ready"}:
-                    raise ValueError("Reviewed / ready tasks must not contain TODO placeholders")
+                if meta["status"] == "ready":
+                    raise ValueError("Ready tasks must not contain TODO placeholders")
                 warnings.append(f"{task_id}: unfinished template")
             if submission:
                 if meta["status"] != "ready":
                     raise ValueError("Submission tasks must have ready status (demos are not final tasks)")
-                review = read_json(ROOT / "reviews" / f"{task_id}.json")
-                evidence_paths = review.get("evidence_paths")
-                if (review.get("task_id") != task_id or review.get("reviewer") != meta["reviewer"] or
-                        review.get("validity") != "pass" or review.get("acceptance") != "pass" or
-                        not isinstance(evidence_paths, list) or not evidence_paths or
-                        not all(isinstance(p, str) and (ROOT / p).exists() for p in evidence_paths)):
-                    raise ValueError("A completed independent review with evidence paths is required")
         except (KeyError, ValueError, OSError, SyntaxError) as exc:
             errors.append(f"{label}: {exc}")
     if submission and len(paths) != 50:
         errors.append(f"Submission requires exactly 50 tasks; found {len(paths)}")
     if submission:
-        for category, (_, _, quota) in CATEGORIES.items():
+        for category, (_, quota) in CATEGORIES.items():
             actual = sum(p.parent.parent.name == category for p in paths)
             if actual != quota:
                 errors.append(f"{category}: expected {quota} tasks, found {actual}")
@@ -379,23 +440,30 @@ def new_task(category, task_id):
     destination = ROOT / "tasks" / category / task_id
     if destination.exists():
         raise ValueError("Task already exists; existing work will not be overwritten")
+    plan = task_plan()
+    if plan and task_id not in plan:
+        raise ValueError("Task is not in task_plan.csv; agree on the task plan first")
     shutil.copytree(ROOT / "templates" / "task", destination)
     meta = read_json(destination / "task.json")
-    owner, reviewer, _ = CATEGORIES[category]
-    meta.update(id=task_id, category=category, owner=owner, reviewer=reviewer)
+    owner, _ = CATEGORIES[category]
+    if task_id in plan:
+        owner = plan[task_id]["owner"]
+    meta.update(id=task_id, category=category, owner=owner)
     meta["tool_profile"] = {"browser": "browser_only", "api": "api_only"}.get(category, "filesystem_terminal")
     write_json(destination / "task.json", meta)
     print(destination)
 
 
-def report(config_path, output):
+def report(config_path, output, mode="baseline"):
+    if mode not in {"baseline", "pilot"}:
+        raise ValueError("Report mode must be baseline or pilot")
     config = load_config(config_path)
     config_hash = digest(config)
     latest = {}
     records = list((ROOT / "runs").glob("*/run.json")) + list((ROOT / "evidence").glob("*/run.json"))
     for path in sorted(records):
         record = read_json(path)
-        if record.get("mode") == "baseline" and record.get("config_sha256") == config_hash:
+        if record.get("mode") == mode and record.get("config_sha256") == config_hash:
             if record["task_id"] not in latest or record["created_at"] > latest[record["task_id"]]["created_at"]:
                 latest[record["task_id"]] = {**record, "path": path.parent}
     rows = []
@@ -435,10 +503,21 @@ def report(config_path, output):
         writer.writerows(rows)
     counts = {status: sum(r["status"] == status for r in rows) for status in sorted({r["status"] for r in rows})}
     complete = bool(rows) and all(r["status"] in {"passed", "failed", "timed_out", "agent_error"} for r in rows)
-    summary = {"mode": "baseline", "config_sha256": config_hash, "task_count": len(rows),
+    by_category = {}
+    for category in sorted({r["category"] for r in rows}):
+        selected = [r for r in rows if r["category"] == category]
+        usable = all(r["status"] in {"passed", "failed", "timed_out", "agent_error"} for r in selected)
+        by_category[category] = {"task_count": len(selected),
+                                 "counts": {s: sum(r["status"] == s for r in selected)
+                                            for s in sorted({r["status"] for r in selected})},
+                                 "success_rate": sum(r["status"] == "passed" for r in selected) / len(selected) if usable else None}
+    summary = {"mode": mode, "config_sha256": config_hash, "task_count": len(rows),
                "counts": counts, "complete": complete,
+               "model": config["model"], "model_version": config["model_version"],
+               "by_category": by_category,
                "success_rate": sum(r["status"] == "passed" for r in rows) / len(rows) if complete else None,
-               "note": "No overall success rate is reported until all tasks have matching runs and usable evidence."}
+               "note": "No overall success rate is reported until all tasks have matching runs and usable evidence." +
+                       (" Pilot integration results are not formal benchmark baselines." if mode == "pilot" else "")}
     write_json(output / "summary.json", summary)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
 
@@ -447,6 +526,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="VerifyFlow benchmark authoring tools")
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("list")
+    p = sub.add_parser("progress", help="Show planned tasks, owners and authoring status")
+    p.add_argument("--owner")
     p = sub.add_parser("validate")
     p.add_argument("--submission", action="store_true")
     p = sub.add_parser("new")
@@ -465,9 +546,11 @@ def main(argv=None):
     p = sub.add_parser("run-agent")
     p.add_argument("task_id")
     p.add_argument("--config", required=True)
+    p.add_argument("--pilot", action="store_true", help="Record an integration pilot; exclude from final baseline statistics")
     p = sub.add_parser("report")
     p.add_argument("--config", required=True)
     p.add_argument("--out", default="results/latest")
+    p.add_argument("--mode", choices=("baseline", "pilot"), default="baseline")
     p = sub.add_parser("serve")
     p.add_argument("run_id")
     p.add_argument("--port", type=int, default=8765)
@@ -476,7 +559,9 @@ def main(argv=None):
         if args.action == "list":
             for path in task_dirs():
                 m = read_json(path)
-                print(f"{m['id']:18} {m['owner']} / {m['reviewer']}  {m['status']:8} {m['title']}")
+                print(f"{m['id']:18} {m['owner']}  {m['status']:8} {m['title']}")
+        elif args.action == "progress":
+            progress(args.owner)
         elif args.action == "validate":
             return 0 if validate(args.submission) else 1
         elif args.action == "new":
@@ -508,13 +593,13 @@ def main(argv=None):
             return 0 if all(successes) else 1
         elif args.action == "run-agent":
             config = load_config(args.config)
-            success, run = execute_run(args.task_id, "baseline", config)
+            success, run = execute_run(args.task_id, "pilot" if args.pilot else "baseline", config)
             if check_trace(run) != "present":
                 print("INCOMPLETE EVIDENCE: agent must write actual events to BENCH_TRACE.")
                 return 2
             return 0 if success else 1
         elif args.action == "report":
-            report(args.config, args.out)
+            report(args.config, args.out, args.mode)
         elif args.action == "serve":
             run = run_dir(args.run_id)
             category = read_json(find_task(read_json(run / "run.json")["task_id"]) / "task.json")["category"]

@@ -1,7 +1,0 @@
-{
-  "id": "database-001",
-  "title": "拆分设备与供应商并保留历史记录",
-  "category": "database",
-  "tool_profile": "filesystem_terminal",
-  "agent_budget_seconds": 600
-}

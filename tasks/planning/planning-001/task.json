@@ -4,7 +4,6 @@
   "category": "planning",
   "title": "含维护窗口和前置依赖的实验排程",
   "owner": "C",
-  "reviewer": "B",
   "status": "demo",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,

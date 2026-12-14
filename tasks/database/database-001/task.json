@@ -4,7 +4,6 @@
   "category": "database",
   "title": "拆分设备与供应商并保留历史记录",
   "owner": "B",
-  "reviewer": "A",
   "status": "demo",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,

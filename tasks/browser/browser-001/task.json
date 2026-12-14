@@ -4,7 +4,6 @@
   "category": "browser",
   "title": "跨页筛选并更新指定客户工单",
   "owner": "D",
-  "reviewer": "C",
   "status": "demo",
   "tool_profile": "browser_only",
   "agent_budget_seconds": 600,
