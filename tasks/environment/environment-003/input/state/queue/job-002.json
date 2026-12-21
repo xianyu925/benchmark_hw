@@ -1,0 +1,13 @@
+{
+  "job_id": "job-002",
+  "kind": "inventory-tally",
+  "created_at": "2026-11-19T08:20:00Z",
+  "payload": {
+    "label": "Return Spares",
+    "items": [
+      {"name": " gasket ", "quantity": 12},
+      {"name": "Bolt", "quantity": 20},
+      {"name": "bolt", "quantity": 4}
+    ]
+  }
+}

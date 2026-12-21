@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "status": "draining",
+  "queue_dir": "state/queue",
+  "output_dir": "state/results-hold",
+  "checkpoint_path": "state/checkpoint.json",
+  "max_concurrency": 0
+}

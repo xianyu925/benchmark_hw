@@ -1,0 +1,10 @@
+{
+  "job_id": "job-099",
+  "kind": "inventory-tally",
+  "label": "retired-batch",
+  "items": [
+    {"name": "legacy-clip", "quantity": 3}
+  ],
+  "item_count": 1,
+  "total_quantity": 3
+}

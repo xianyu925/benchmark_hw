@@ -1,0 +1,13 @@
+{
+  "job_id": "job-003",
+  "kind": "inventory-tally",
+  "created_at": "2026-11-19T08:30:00Z",
+  "payload": {
+    "label": "RMA Credits",
+    "items": [
+      {"name": "Filter Cartridge", "quantity": 6},
+      {"name": "Seal Kit", "quantity": 3},
+      {"name": "Filter Cartridge", "quantity": 1}
+    ]
+  }
+}

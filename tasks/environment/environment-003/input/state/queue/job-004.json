@@ -1,0 +1,12 @@
+{
+  "job_id": "job-004",
+  "kind": "inventory-tally",
+  "created_at": "2026-11-19T08:40:00Z",
+  "payload": {
+    "label": "Audit Samples",
+    "items": [
+      {"name": "Cable Tie", "quantity": 50},
+      {"name": "Clip", "quantity": 7}
+    ]
+  }
+}

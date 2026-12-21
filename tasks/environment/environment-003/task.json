@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "environment-003",
+  "category": "environment",
+  "title": "恢复被中断的本地作业处理器",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "stale_state_recovery",
+    "checkpoint_reconciliation",
+    "idempotent_execution",
+    "constraint_following"
+  ]
+}
