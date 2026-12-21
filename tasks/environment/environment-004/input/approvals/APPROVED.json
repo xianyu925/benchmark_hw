@@ -1,0 +1,13 @@
+{
+  "release": "2026.12.21",
+  "channel": "stable",
+  "version": "2.4.0",
+  "source_dir": "src/app-v2",
+  "include": [
+    "app.txt",
+    "settings.txt",
+    "version.txt"
+  ],
+  "output_dir": "dist/release",
+  "manifest_name": "manifest.json"
+}

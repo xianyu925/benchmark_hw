@@ -1,0 +1,4 @@
+[console]
+theme = classic
+max_panels = 2
+timezone = UTC

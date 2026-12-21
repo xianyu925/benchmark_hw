@@ -1,0 +1,2 @@
+version=__VERSION__
+channel=legacy

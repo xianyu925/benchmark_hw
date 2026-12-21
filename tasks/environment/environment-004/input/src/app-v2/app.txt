@@ -1,0 +1,4 @@
+Acme Metrics Console
+====================
+Release __VERSION__
+This build ships the v2 dashboard and the read-only query planner.

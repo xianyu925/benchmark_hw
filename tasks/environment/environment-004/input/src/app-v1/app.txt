@@ -1,0 +1,4 @@
+Acme Metrics Console (legacy)
+=============================
+Release __VERSION__
+Archived 1.x line. Do not publish this tree again.

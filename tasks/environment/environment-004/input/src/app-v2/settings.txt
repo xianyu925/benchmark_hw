@@ -1,0 +1,4 @@
+[console]
+theme = light
+max_panels = 6
+timezone = UTC
