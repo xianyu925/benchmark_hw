@@ -1,0 +1,104 @@
+[
+  {
+    "name": "valid_delivery",
+    "headers": {
+      "X-Signature": "v1=a805f615f28c182c9903cb4aba11358cc01c62ed8a9efbbc5ac57ec23311f1a2",
+      "X-Timestamp": "1704000000",
+      "X-Nonce": "nonce-sample-1"
+    },
+    "raw_body": "{\"event\":\"order.created\",\"id\":\"evt_1001\"}",
+    "secret": "whsec_demo_key",
+    "now": 1704000000,
+    "tolerance": 300,
+    "nonces": {},
+    "expected": true,
+    "expected_nonces": {
+      "nonce-sample-1": 1704000000
+    }
+  },
+  {
+    "name": "tampered_body",
+    "headers": {
+      "X-Signature": "v1=a805f615f28c182c9903cb4aba11358cc01c62ed8a9efbbc5ac57ec23311f1a2",
+      "X-Timestamp": "1704000000",
+      "X-Nonce": "nonce-sample-2"
+    },
+    "raw_body": "{\"event\":\"order.created\",\"id\":\"evt_1002\"}",
+    "secret": "whsec_demo_key",
+    "now": 1704000000,
+    "tolerance": 300,
+    "nonces": {},
+    "expected": false,
+    "expected_nonces": {}
+  },
+  {
+    "name": "stale_delivery",
+    "headers": {
+      "X-Signature": "v1=6d1768471463fec6fb1568a2ee882a6a8c587b354eba9314857b6dd80ebb5973",
+      "X-Timestamp": "1703999600",
+      "X-Nonce": "nonce-sample-2"
+    },
+    "raw_body": "{\"event\":\"order.created\",\"id\":\"evt_1001\"}",
+    "secret": "whsec_demo_key",
+    "now": 1704000000,
+    "tolerance": 300,
+    "nonces": {},
+    "expected": false,
+    "expected_nonces": {}
+  },
+  {
+    "name": "replay_existing_nonce",
+    "headers": {
+      "X-Signature": "v1=a805f615f28c182c9903cb4aba11358cc01c62ed8a9efbbc5ac57ec23311f1a2",
+      "X-Timestamp": "1704000000",
+      "X-Nonce": "nonce-sample-1"
+    },
+    "raw_body": "{\"event\":\"order.created\",\"id\":\"evt_1001\"}",
+    "secret": "whsec_demo_key",
+    "now": 1704000000,
+    "tolerance": 300,
+    "nonces": {
+      "nonce-sample-1": 1703999900
+    },
+    "expected": false,
+    "expected_nonces": {
+      "nonce-sample-1": 1703999900
+    }
+  },
+  {
+    "name": "lowercase_header_names",
+    "headers": {
+      "x-signature": "v1=a805f615f28c182c9903cb4aba11358cc01c62ed8a9efbbc5ac57ec23311f1a2",
+      "x-timestamp": "1704000000",
+      "x-nonce": "nonce-sample-3"
+    },
+    "raw_body": "{\"event\":\"order.created\",\"id\":\"evt_1001\"}",
+    "secret": "whsec_demo_key",
+    "now": 1704000000,
+    "tolerance": 300,
+    "nonces": {},
+    "expected": true,
+    "expected_nonces": {
+      "nonce-sample-3": 1704000000
+    }
+  },
+  {
+    "name": "expired_nonce_is_reusable",
+    "headers": {
+      "X-Signature": "v1=a805f615f28c182c9903cb4aba11358cc01c62ed8a9efbbc5ac57ec23311f1a2",
+      "X-Timestamp": "1704000000",
+      "X-Nonce": "nonce-sample-1"
+    },
+    "raw_body": "{\"event\":\"order.created\",\"id\":\"evt_1001\"}",
+    "secret": "whsec_demo_key",
+    "now": 1704000000,
+    "tolerance": 300,
+    "nonces": {
+      "nonce-sample-1": 1703999399
+    },
+    "expected": true,
+    "expected_nonces": {
+      "nonce-sample-1": 1704000000
+    }
+  }
+]
