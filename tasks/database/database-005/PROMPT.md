@@ -33,7 +33,7 @@ CREATE TABLE customer_history(
 );
 ```
 
-4. 不得修改 `customer_snapshots` 的任何行或结构。查询需按通用规则处理任意合规快照数据。
+4. 不得修改 `customer_snapshots` 的任何行或结构。可以保留额外的辅助表，但不得改变上述 `customer_history` 的定义。查询需按通用规则处理任意合规快照数据。
 
 ## 交付物
 

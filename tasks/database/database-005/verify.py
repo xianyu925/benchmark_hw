@@ -61,7 +61,7 @@ def must_fail(conn, sql):
 def inspect(path, snapshots, expected):
     try:
         with contextlib.closing(sqlite3.connect(path)) as conn:
-            if table_names(conn) != {"customer_snapshots", "customer_history"}:
+            if not {"customer_snapshots", "customer_history"} <= table_names(conn):
                 return False, False, False
             info = conn.execute("PRAGMA table_info(customer_history)").fetchall()
             columns = [(row[1], (row[2] or "").upper(), row[3], row[5]) for row in info]
