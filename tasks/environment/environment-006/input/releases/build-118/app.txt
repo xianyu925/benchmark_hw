@@ -1,0 +1,4 @@
+Acme Metrics Console
+release=2026.12.20
+build=build-118
+status=stable

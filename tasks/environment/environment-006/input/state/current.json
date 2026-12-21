@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "channel": "stable",
+  "active": {
+    "release": "2026.12.21",
+    "build": "build-119"
+  },
+  "last_stable": {
+    "release": "2026.12.20",
+    "build": "build-118"
+  },
+  "updated_by": "release-bot"
+}

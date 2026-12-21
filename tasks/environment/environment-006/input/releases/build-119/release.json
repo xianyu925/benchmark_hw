@@ -1,0 +1,6 @@
+{
+  "release": "2026.12.21",
+  "build": "build-119",
+  "channel": "stable",
+  "notes": "Interrupted 2026.12.21 rollout; snapshot was never completed."
+}

@@ -1,0 +1,6 @@
+{
+  "release": "2026.12.20",
+  "build": "build-118",
+  "channel": "stable",
+  "notes": "Last stable snapshot before the interrupted 2026.12.21 rollout."
+}

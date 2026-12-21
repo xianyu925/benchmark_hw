@@ -1,0 +1,21 @@
+{
+  "build": "build-119",
+  "release": "2026.12.21",
+  "files": [
+    {
+      "path": "app.txt",
+      "sha256": "8f5c8199d99ea140c6e67227e572da18bf4059084e3ba82f5a0a0833404e612d",
+      "size": 71
+    },
+    {
+      "path": "release.json",
+      "sha256": "4aa70f07be25898d5bffa85109890f6e453b047e20b5c146f3168efc72c866a9",
+      "size": 153
+    },
+    {
+      "path": "schema.json",
+      "sha256": "7b79c7f20e32a1b75571bd468049f78b5c8a6c58ade0d7b69ae4e2a68a7ec737",
+      "size": 90
+    }
+  ]
+}

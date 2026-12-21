@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "environment-006",
+  "category": "environment",
+  "title": "恢复被中断的发布快照并回滚到上一稳定版本",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "diagnosis",
+    "state_recovery",
+    "artifact_integrity",
+    "audit_preservation"
+  ]
+}
