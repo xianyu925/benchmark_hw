@@ -1,0 +1,14 @@
+[
+  {"id": "r05", "status": "open", "score": 7, "created_at": "2025-01-03T09:00:00", "title": "oak", "tags": ["a", "b"]},
+  {"id": "r11", "status": "closed", "score": 15, "created_at": "2025-01-02T09:00:00", "title": "pine", "meta": {"rank": 2}},
+  {"id": "r01", "status": "open", "score": 10, "created_at": "2025-01-03T09:00:00", "title": "ash"},
+  {"id": "r07", "status": "open", "score": 20, "created_at": "2025-01-01T09:00:00", "title": "elm", "flag": true},
+  {"id": "r03", "status": "open", "score": 10, "created_at": "2025-01-01T09:00:00", "title": "cedar"},
+  {"id": "r09", "status": "pending", "score": 8, "created_at": "2025-01-01T09:00:00", "title": "maple"},
+  {"id": "r12", "status": "open", "score": 20, "created_at": "2025-01-02T09:00:00", "title": "fir"},
+  {"id": "r02", "status": "open", "score": 7, "created_at": "2025-01-02T09:00:00", "title": "birch"},
+  {"id": "r08", "status": "closed", "score": 2, "created_at": "2025-01-05T09:00:00", "title": "yew"},
+  {"id": "r04", "status": "closed", "score": 15, "created_at": "2025-01-04T09:00:00", "title": "larch"},
+  {"id": "r10", "status": "open", "score": 7, "created_at": "2025-01-03T09:00:00", "title": "willow", "tags": ["c"]},
+  {"id": "r06", "status": "pending", "score": 8, "created_at": "2025-01-02T09:00:00", "title": "spruce"}
+]

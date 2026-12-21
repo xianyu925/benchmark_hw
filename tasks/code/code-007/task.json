@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "code-007",
+  "category": "code",
+  "title": "带过滤的稳定键集分页查询",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "stable_total_ordering",
+    "keyset_pagination",
+    "opaque_cursor_design",
+    "property_testing"
+  ]
+}

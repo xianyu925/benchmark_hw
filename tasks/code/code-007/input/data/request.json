@@ -1,0 +1,8 @@
+{
+  "filters": {"status": "open", "min_score": 7},
+  "sort": [
+    {"field": "score", "direction": "desc"},
+    {"field": "created_at", "direction": "asc"}
+  ],
+  "page_size": 2
+}
