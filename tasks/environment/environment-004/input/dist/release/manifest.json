@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "path": "app.txt",
+      "sha256": "77e7fa3c4052f247004ab36011e56db7ee6af483763c3bde2f652c918a96d784",
+      "size": 125
+    },
+    {
+      "path": "legacy.txt",
+      "sha256": "32e083f145bb5598311e8d7ff52ae01b5a0aaae27004e260629786a0cad107e9",
+      "size": 38
+    }
+  ],
+  "manifest_version": 1,
+  "source_dir": "src/app-v1",
+  "version": "1.9.0"
+}
