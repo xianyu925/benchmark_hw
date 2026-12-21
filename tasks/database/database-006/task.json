@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "database-006",
+  "category": "database",
+  "title": "SQLite 原子批量入账、持久幂等与并发串行",
+  "owner": "B",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "state_preservation",
+    "constraint_following",
+    "cross_file_reasoning",
+    "execution_verification"
+  ]
+}

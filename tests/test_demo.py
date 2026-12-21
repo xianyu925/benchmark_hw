@@ -209,7 +209,8 @@ class DemoTests(unittest.TestCase):
         (run / "workspace/migration.sql").write_text("SELECT 1;", encoding="utf-8")
         result = cli.evaluate(run)
         self.assertFalse(result["checker_success"])
-        self.assertTrue(next(c for c in result["checks"] if c["id"] == "new_schema")["passed"])
+        self.assertTrue(next(c for c in result["checks"] if c["id"] == "schema")["passed"])
+        self.assertTrue(next(c for c in result["checks"] if c["id"] == "migrated_data")["passed"])
         self.assertFalse(next(c for c in result["checks"] if c["id"] == "migration_replay")["passed"])
 
     def test_18_per_task_service_extension(self):

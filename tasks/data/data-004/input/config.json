@@ -1,0 +1,5 @@
+{
+  "click_window_hours": 168,
+  "view_window_hours": 24,
+  "excluded_channels": ["direct", "internal"]
+}

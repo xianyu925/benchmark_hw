@@ -1,0 +1,11 @@
+return_id,order_id,qty,unit,updated_at,status
+R1,P1001,2,pcs,2026-02-16T09:00:00Z,approved
+R1,P1001,3,pcs,2026-02-17T09:00:00Z,approved
+R2,P1001,1,pcs,2026-02-18T09:00:00Z,rejected
+R3,P1002,1,pcs,2026-02-20T09:00:00Z,approved
+R4,P1005,2,pcs,2026-02-18T09:00:00Z,approved
+R5,P1005,1,pcs,2026-02-19T09:00:00Z,approved
+R6,P1007,2,pcs,2026-01-22T09:00:00Z,approved
+R7,P1009,2,pcs,2026-02-20T09:00:00Z,approved
+R8,P1006,1,pcs,2026-02-19T09:00:00Z,approved
+R12,P1014,1,pack,2026-02-21T09:00:00Z,approved

@@ -1,0 +1,12 @@
+{
+  "source_priority": {
+    "crm": 3,
+    "billing": 2,
+    "support": 1
+  },
+  "dialing_codes": {
+    "CN": "+86",
+    "US": "+1",
+    "GB": "+44"
+  }
+}

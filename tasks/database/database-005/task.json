@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "database-005",
+  "category": "database",
+  "title": "SQLite 客户快照拉链历史（SCD Type 2）",
+  "owner": "B",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "temporal_reasoning",
+    "state_invariant_reasoning",
+    "execution_verification"
+  ]
+}

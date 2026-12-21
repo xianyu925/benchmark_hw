@@ -1,0 +1,11 @@
+{
+  "grid_start": "2026-04-01T00:00:00Z",
+  "grid_end": "2026-04-01T06:00:00Z",
+  "step_minutes": 60,
+  "max_gap_steps": 2,
+  "sensors": {
+    "S1": {"unit": "C", "low": "-10", "high": "50"},
+    "S2": {"unit": "C", "low": "0", "high": "100"},
+    "S3": {"unit": "C", "low": "-50", "high": "100"}
+  }
+}

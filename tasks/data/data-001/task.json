@@ -2,13 +2,14 @@
   "schema_version": 1,
   "id": "data-001",
   "category": "data",
-  "title": "采购订单去重、单位归一与供应商对账",
+  "title": "多币种采购订单修订、退货冲销与异常对账",
   "owner": "B",
-  "status": "demo",
+  "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
     "information_integration",
+    "temporal_reasoning",
     "constraint_following",
     "execution_verification"
   ]

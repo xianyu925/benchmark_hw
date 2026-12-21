@@ -2,13 +2,14 @@
   "schema_version": 1,
   "id": "database-001",
   "category": "database",
-  "title": "拆分设备与供应商并保留历史记录",
+  "title": "遗留订单库规范化迁移、派生总额与可重放脚本",
   "owner": "B",
-  "status": "demo",
+  "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
     "state_preservation",
+    "schema_design",
     "constraint_following",
     "execution_verification"
   ]

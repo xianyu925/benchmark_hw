@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "data-003",
+  "category": "data",
+  "title": "多渠道客户主数据归并与冲突消解",
+  "owner": "B",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "constraint_following",
+    "cross_file_reasoning",
+    "execution_verification"
+  ]
+}

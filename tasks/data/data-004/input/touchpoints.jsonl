@@ -1,0 +1,15 @@
+{"event_id":"T01","user_id":"u1","kind":"view","channel":"social","campaign":"spring","occurred_at":"2026-03-01T08:00:00+08:00"}
+{"event_id":"T02","user_id":"u1","kind":"click","channel":"search","campaign":"spring","occurred_at":"2026-03-02T00:00:00Z"}
+{"event_id":"T03","user_id":"u1","kind":"click","channel":"direct","campaign":"none","occurred_at":"2026-03-07T23:00:00Z"}
+{"event_id":"T04","user_id":"u2","kind":"view","channel":"social","campaign":"spring","occurred_at":"2026-03-08T00:00:00Z"}
+{"event_id":"T05","user_id":"u2","kind":"click","channel":"search","campaign":"spring","occurred_at":"2026-03-07T00:00:00Z"}
+{"event_id":"T06","user_id":"u3","kind":"click","channel":"display","campaign":"promo-old","occurred_at":"2026-03-01T12:00:00Z"}
+{"event_id":"T07","user_id":"u3","kind":"view","channel":"social","campaign":"promo-old","occurred_at":"2026-03-08T11:00:00Z"}
+{"event_id":"T08","user_id":"u4","kind":"click","channel":"email","campaign":"boundary","occurred_at":"2026-03-03T12:00:00Z"}
+{"event_id":"T09","user_id":"u5","kind":"click","channel":"search","campaign":"alpha","occurred_at":"2026-03-10T10:00:00Z"}
+{"event_id":"T10","user_id":"u5","kind":"view","channel":"social","campaign":"beta","occurred_at":"2026-03-10T10:00:00Z"}
+{"event_id":"T11","user_id":"u6","kind":"click","channel":"search","campaign":"campaign-b","occurred_at":"2026-03-11T10:00:00Z"}
+{"event_id":"T12","user_id":"u6","kind":"click","channel":"social","campaign":"campaign-a","occurred_at":"2026-03-11T10:00:00Z"}
+{"event_id":"T01","user_id":"u1","kind":"view","channel":"social","campaign":"spring","occurred_at":"2026-03-01T08:00:00+08:00"}
+{"event_id":"TBAD","user_id":"u8","kind":"scan","channel":"social","campaign":"bad","occurred_at":"2026-03-08T00:00:00Z"}
+{"event_id":"TJSON","user_id":

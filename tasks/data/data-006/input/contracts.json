@@ -1,0 +1,8 @@
+[
+  {"contract_id": "C1", "customer_id": "U1", "start_date": "2026-01-01", "end_date": "2026-12-31", "monthly_fee_cents": 3100, "status": "active"},
+  {"contract_id": "C2", "customer_id": "U2", "start_date": "2026-03-10", "end_date": "2026-09-30", "monthly_fee_cents": 10000, "status": "active"},
+  {"contract_id": "C3", "customer_id": "U3", "start_date": "2026-02-01", "end_date": "2026-04-01", "monthly_fee_cents": 10001, "status": "active"},
+  {"contract_id": "C4", "customer_id": "U4", "start_date": "2026-03-01", "end_date": "2026-04-01", "monthly_fee_cents": 5000, "status": "active"},
+  {"contract_id": "C5", "customer_id": "U5", "start_date": "2026-03-01", "end_date": "2026-04-01", "monthly_fee_cents": 9999, "status": "void"},
+  {"contract_id": "C7", "customer_id": "U7", "start_date": "2026-02-01", "end_date": "2026-03-01", "monthly_fee_cents": 7000, "status": "active"}
+]
