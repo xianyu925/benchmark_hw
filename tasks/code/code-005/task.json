@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "code-005",
+  "category": "code",
+  "title": "传递依赖版本求解器",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "constraint_satisfaction",
+    "backtracking_search",
+    "graph_cycles",
+    "input_validation"
+  ]
+}
