@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "code-006",
+  "category": "code",
+  "title": "事件账本乱序重放与冲正",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "event_validation",
+    "deterministic_replay",
+    "idempotency",
+    "state_invariants"
+  ]
+}
