@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "code-003",
+  "category": "code",
+  "title": "修复多规则访问策略判定器",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "constraint_following",
+    "cross_file_reasoning",
+    "execution_verification"
+  ]
+}

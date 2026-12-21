@@ -1,0 +1,102 @@
+[
+  {
+    "name": "basic_allow",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["alice"], "actions": ["read"], "resources": ["docs/*"], "enabled": true}
+      ]
+    },
+    "request": {"principal": "alice", "groups": [], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "allow"
+  },
+  {
+    "name": "default_deny",
+    "policy": {"rules": []},
+    "request": {"principal": "alice", "groups": [], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "deny_overrides_allow",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["*"], "actions": ["*"], "resources": ["*"]},
+        {"effect": "deny", "principals": ["group:contractors"], "actions": ["read"], "resources": ["docs/*"]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": ["contractors"], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "disabled_rule_ignored",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["alice"], "actions": ["read"], "resources": ["docs/*"], "enabled": false}
+      ]
+    },
+    "request": {"principal": "alice", "groups": [], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "group_deny",
+    "policy": {
+      "rules": [
+        {"effect": "deny", "principals": ["group:contractors"], "actions": ["*"], "resources": ["*"]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": ["contractors"], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "question_mark_literal",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["alice"], "actions": ["re?d"], "resources": ["*"]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": [], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "conditions_are_and",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["alice"], "actions": ["read"], "resources": ["docs/*"],
+         "conditions": [{"op": "eq", "key": "role", "value": "admin"}, {"op": "eq", "key": "env", "value": "prod"}]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": [], "action": "read", "resource": "docs/1",
+                "context": {"role": "admin", "env": "dev"}},
+    "expected": "deny"
+  },
+  {
+    "name": "missing_key_is_not_none",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["alice"], "actions": ["read"], "resources": ["docs/*"],
+         "conditions": [{"op": "eq", "key": "tenant", "value": null}]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": [], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "prefix_boundary_rejects",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["alice"], "actions": ["docs*"], "resources": ["*"]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": [], "action": "doc", "resource": "docs/1", "context": {}},
+    "expected": "deny"
+  },
+  {
+    "name": "principal_alternatives_or",
+    "policy": {
+      "rules": [
+        {"effect": "allow", "principals": ["bob", "group:devs"], "actions": ["read"], "resources": ["*"]}
+      ]
+    },
+    "request": {"principal": "alice", "groups": ["devs"], "action": "read", "resource": "docs/1", "context": {}},
+    "expected": "allow"
+  }
+]
