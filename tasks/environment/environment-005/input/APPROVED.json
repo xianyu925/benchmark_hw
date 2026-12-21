@@ -1,0 +1,27 @@
+{
+  "release": "metrics-v2-2026.12.20",
+  "bind_host": "127.0.0.1",
+  "api_prefix": "/api/v2",
+  "dataset": "data/metrics-v2.json",
+  "dataset_name": "metrics-v2",
+  "records": 4,
+  "health_path": "/healthz",
+  "read_only": true,
+  "audit_enabled": true,
+  "cache_enabled": false,
+  "editable": [
+    "bind_host",
+    "api_prefix",
+    "dataset",
+    "health_path",
+    "read_only",
+    "audit_enabled",
+    "cache_enabled"
+  ],
+  "preserve": {
+    "port": 9137,
+    "service_name": "metrics-api",
+    "request_timeout_seconds": 5,
+    "log_level": "INFO"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "dataset": "metrics-v1",
+  "generated_at": "2026-12-13T09:00:00Z",
+  "records": [
+    {
+      "id": "m-001",
+      "name": "cpu.utilization",
+      "value": 41.2,
+      "unit": "percent"
+    },
+    {
+      "id": "m-002",
+      "name": "memory.used",
+      "value": 3.5,
+      "unit": "GiB"
+    },
+    {
+      "id": "m-003",
+      "name": "disk.iops",
+      "value": 155,
+      "unit": "ops/s"
+    }
+  ]
+}

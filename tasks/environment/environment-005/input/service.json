@@ -1,0 +1,13 @@
+{
+  "service_name": "metrics-api",
+  "bind_host": "0.0.0.0",
+  "port": 9137,
+  "api_prefix": "/api/v0",
+  "dataset": "data/metrics-v1.json",
+  "health_path": "/health",
+  "read_only": false,
+  "audit_enabled": false,
+  "cache_enabled": true,
+  "request_timeout_seconds": 5,
+  "log_level": "INFO"
+}
