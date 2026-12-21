@@ -1,0 +1,19 @@
+{
+  "channel": "offline-approved",
+  "updated_at": "2026-11-12",
+  "approved": [
+    {
+      "plugin": "inventory",
+      "version": "2.3.0",
+      "api_level": 2,
+      "entry": "inventory_plugin.py"
+    }
+  ],
+  "revoked": [
+    {
+      "plugin": "inventory",
+      "version": "2.0.0",
+      "reason": "superseded offline build; API level 1 is no longer supported"
+    }
+  ]
+}

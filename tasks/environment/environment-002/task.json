@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "environment-002",
+  "category": "environment",
+  "title": "修复离线插件工具链完整性锁",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "artifact_integrity",
+    "dependency_lock_diagnosis",
+    "constraint_following",
+    "execution_verification"
+  ]
+}

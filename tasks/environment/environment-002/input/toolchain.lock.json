@@ -1,0 +1,8 @@
+{
+  "plugin": "inventory",
+  "plugin_root": "toolchain/versions/inventory-2.0.0",
+  "plugin_version": "2.0.0",
+  "entry": "inventory_plugin.py",
+  "sha256": "ed49efe707a5fa3b238147043c15b839c176e43e8e804d769b8d4c51ab81f539",
+  "api_level": 1
+}
