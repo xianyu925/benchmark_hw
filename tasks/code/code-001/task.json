@@ -2,14 +2,15 @@
   "schema_version": 1,
   "id": "code-001",
   "category": "code",
-  "title": "跨模块处理零值与默认折扣",
+  "title": "订单结算链的零值、默认值与边界",
   "owner": "A",
-  "status": "demo",
+  "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
     "constraint_following",
     "cross_file_reasoning",
+    "boundary_analysis",
     "execution_verification"
   ]
 }
