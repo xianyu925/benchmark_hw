@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "id": "code-002",
+  "category": "code",
+  "title": "共享设备半开区间容量与幂等预占",
+  "owner": "A",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "constraint_following",
+    "cross_file_reasoning",
+    "state_invariant_reasoning",
+    "execution_verification"
+  ]
+}
