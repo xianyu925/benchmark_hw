@@ -1,0 +1,9 @@
+{
+  "profile": "dev",
+  "overrides": {
+    "data_file": "data/catalog_v1.json",
+    "route_prefix": "/v0",
+    "audit_enabled": false,
+    "page_size": 10
+  }
+}

@@ -1,0 +1,6 @@
+2026-11-18T08:12:04Z indexer[2140] INFO  boot: loaded config/defaults.json
+2026-11-18T08:12:04Z indexer[2140] WARN  active profile is 'dev'; rollout target is 'release'
+2026-11-18T08:12:04Z indexer[2140] WARN  legacy overrides pin data_file=data/catalog_v1.json route_prefix=/v0 audit_enabled=false page_size=10
+2026-11-18T08:12:04Z indexer[2140] ERROR effective config fails release readiness: audit must be on, route must not be /v0, page_size must be 50
+2026-11-18T08:12:05Z indexer[2140] INFO  rollout checklist: profile=release data_file=data/catalog_v2.json records=6 route=/v1/items audit_enabled=true page_size=50 read_enabled=true
+2026-11-18T08:12:05Z indexer[2140] INFO  --check exited with status=error

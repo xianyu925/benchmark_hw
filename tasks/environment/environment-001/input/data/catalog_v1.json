@@ -1,0 +1,6 @@
+[
+  {"id": 1, "name": "intake-valve", "kind": "hardware"},
+  {"id": 2, "name": "pressure-sensor", "kind": "hardware"},
+  {"id": 3, "name": "flow-meter", "kind": "hardware"},
+  {"id": 4, "name": "calibration-guide", "kind": "document"}
+]

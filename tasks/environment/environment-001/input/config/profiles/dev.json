@@ -1,0 +1,6 @@
+{
+  "data_file": "data/catalog_v1.json",
+  "route_prefix": "/dev",
+  "audit_enabled": false,
+  "page_size": 20
+}

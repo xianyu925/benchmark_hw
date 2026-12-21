@@ -2,12 +2,13 @@
   "schema_version": 1,
   "id": "environment-001",
   "category": "environment",
-  "title": "恢复目录配置错误的本地目录服务",
+  "title": "恢复分层配置的目录索引服务",
   "owner": "A",
-  "status": "demo",
+  "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
+    "layered_configuration",
     "diagnosis",
     "constraint_following",
     "execution_verification"

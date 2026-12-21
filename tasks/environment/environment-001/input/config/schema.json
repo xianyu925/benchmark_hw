@@ -1,0 +1,12 @@
+{
+  "required": ["service", "data_file", "route_prefix", "read_enabled", "audit_enabled", "page_size"],
+  "types": {
+    "service": "string",
+    "data_file": "string",
+    "route_prefix": "string",
+    "read_enabled": "boolean",
+    "audit_enabled": "boolean",
+    "page_size": "integer"
+  },
+  "page_size": {"minimum": 1, "maximum": 100}
+}

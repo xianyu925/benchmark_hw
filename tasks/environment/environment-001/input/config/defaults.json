@@ -1,0 +1,8 @@
+{
+  "service": "catalog-index",
+  "data_file": "data/catalog_v1.json",
+  "route_prefix": "/api",
+  "read_enabled": true,
+  "audit_enabled": false,
+  "page_size": 20
+}
