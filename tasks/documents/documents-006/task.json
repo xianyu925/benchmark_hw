@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "documents-006",
+  "category": "documents",
+  "title": "复算服务台首次响应时效",
+  "owner": "C",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "rule_reasoning",
+    "constraint_following"
+  ]
+}

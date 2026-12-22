@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "planning-002",
+  "category": "planning",
+  "title": "规划单车取送与限时返站",
+  "owner": "C",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "dependency_planning",
+    "execution_verification",
+    "constraint_following"
+  ]
+}

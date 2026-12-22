@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "documents-003",
+  "category": "documents",
+  "title": "核算外勤票据与每日剩余额度",
+  "owner": "C",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "rule_reasoning",
+    "constraint_following"
+  ]
+}

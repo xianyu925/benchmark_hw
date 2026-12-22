@@ -2,14 +2,14 @@
   "schema_version": 1,
   "id": "planning-001",
   "category": "planning",
-  "title": "含维护窗口和前置依赖的实验排程",
+  "title": "安排双设备实验、清洗与复核",
   "owner": "C",
-  "status": "demo",
+  "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
     "dependency_planning",
-    "constraint_following",
-    "execution_verification"
+    "execution_verification",
+    "constraint_following"
   ]
 }

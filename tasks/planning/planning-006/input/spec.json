@@ -1,0 +1,38 @@
+{
+  "initial": 8,
+  "demand": [
+    3,
+    3,
+    4,
+    2,
+    3,
+    4,
+    3
+  ],
+  "scheduled": {
+    "2": 2
+  },
+  "price": [
+    4,
+    3,
+    6,
+    4,
+    2,
+    1,
+    1
+  ],
+  "lot": 2,
+  "lead": 2,
+  "fixed": 3,
+  "max_order": 8,
+  "order_days": [
+    1,
+    2,
+    4,
+    5
+  ],
+  "capacity": 13,
+  "reserve": 2,
+  "target": 4,
+  "budget": 66
+}

@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "documents-002",
+  "category": "documents",
+  "title": "合并多轮评审纪要中的未结行动项",
+  "owner": "C",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "information_integration",
+    "rule_reasoning",
+    "constraint_following"
+  ]
+}

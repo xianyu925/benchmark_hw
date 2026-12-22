@@ -30,5 +30,69 @@
     "trained": false,
     "qualified": true,
     "special_permit": true
+  },
+  {
+    "request_id": "Q5",
+    "date": "2026-10-31",
+    "days": 7,
+    "trained": true,
+    "qualified": true,
+    "special_permit": false
+  },
+  {
+    "request_id": "Q6",
+    "date": "2026-10-30",
+    "days": 8,
+    "trained": true,
+    "qualified": true,
+    "special_permit": true
+  },
+  {
+    "request_id": "Q7",
+    "date": "2026-11-01",
+    "days": 4,
+    "trained": true,
+    "qualified": true,
+    "special_permit": true
+  },
+  {
+    "request_id": "Q8",
+    "date": "2026-11-01",
+    "days": 6,
+    "trained": true,
+    "qualified": true,
+    "special_permit": true
+  },
+  {
+    "request_id": "Q9",
+    "date": "2026-11-02",
+    "days": 3,
+    "trained": true,
+    "qualified": false,
+    "special_permit": false
+  },
+  {
+    "request_id": "Q10",
+    "date": "2026-10-29",
+    "days": 1,
+    "trained": false,
+    "qualified": true,
+    "special_permit": false
+  },
+  {
+    "request_id": "Q11",
+    "date": "2026-11-03",
+    "days": 2,
+    "trained": true,
+    "qualified": true,
+    "special_permit": true
+  },
+  {
+    "request_id": "Q12",
+    "date": "2026-11-04",
+    "days": 4,
+    "trained": true,
+    "qualified": true,
+    "special_permit": true
   }
 ]

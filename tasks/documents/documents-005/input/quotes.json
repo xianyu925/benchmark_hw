@@ -1,0 +1,86 @@
+[
+  {
+    "lot": "A",
+    "vendor": "S1",
+    "unit": 110,
+    "freight": 50,
+    "days": 6
+  },
+  {
+    "lot": "A",
+    "vendor": "S2",
+    "unit": 120,
+    "freight": 0,
+    "days": 5
+  },
+  {
+    "lot": "A",
+    "vendor": "S3",
+    "unit": 90,
+    "freight": 5,
+    "days": 1
+  },
+  {
+    "lot": "A",
+    "vendor": "S4",
+    "unit": 85,
+    "freight": 0,
+    "days": 4
+  },
+  {
+    "lot": "B",
+    "vendor": "S4",
+    "unit": 100,
+    "freight": 0,
+    "days": 4
+  },
+  {
+    "lot": "B",
+    "vendor": "S1",
+    "unit": 100,
+    "freight": 90,
+    "days": 4
+  },
+  {
+    "lot": "B",
+    "vendor": "S3",
+    "unit": 99,
+    "freight": 0,
+    "days": 5
+  },
+  {
+    "lot": "C",
+    "vendor": "S2",
+    "unit": 170,
+    "freight": 11,
+    "days": 1
+  },
+  {
+    "lot": "C",
+    "vendor": "S1",
+    "unit": 160,
+    "freight": 5,
+    "days": 5
+  },
+  {
+    "lot": "C",
+    "vendor": "S3",
+    "unit": 100,
+    "freight": 0,
+    "days": 2
+  },
+  {
+    "lot": "D",
+    "vendor": "S4",
+    "unit": 200,
+    "freight": 101,
+    "days": 1
+  },
+  {
+    "lot": "D",
+    "vendor": "S1",
+    "unit": 180,
+    "freight": 0,
+    "days": 3
+  }
+]

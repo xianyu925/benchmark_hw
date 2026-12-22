@@ -1,31 +1,75 @@
-from bench.checks import check, output_json, inputs_unchanged
+from bench.checks import check, inputs_unchanged, output_json
 
-def overlap(a, b):
-    return a[0] < b[1] and b[0] < a[1]
 
 def evaluate(workspace, task_dir):
-    spec = output_json(task_dir / "input" / "spec.json")
-    rows = output_json(workspace / "schedule.json")
-    tasks = {t["id"]: t for t in spec["tasks"]}
-    valid = isinstance(rows, list) and all(isinstance(r, dict) and isinstance(r.get("task_id"), str) and type(r.get("start")) is int and isinstance(r.get("room"), str) for r in rows)
-    complete = valid and len(rows) == len(tasks) and {r["task_id"] for r in rows} == set(tasks)
-    checks = [check("all_tasks_once", complete, "所有任务恰好安排一次")]
-    bounds = dependencies = conflicts = maintenance = bool(complete)
-    if complete:
-        index = {r["task_id"]: r for r in rows}
-        for row in rows:
-            t = tasks[row["task_id"]]
-            start, end = row["start"], row["start"] + t["duration"]
-            lo, hi = spec["availability"][t["person"]]
-            bounds &= 0 <= start < end <= spec["horizon"] and lo <= start and end <= hi and row["room"] in t["rooms"]
-            dependencies &= all(index[dep]["start"] + tasks[dep]["duration"] <= start for dep in t["after"])
-            maintenance &= all(not overlap((start, end), window) for window in spec["maintenance"].get(t["equipment"], []))
-        for i, a in enumerate(rows):
-            for b in rows[i+1:]:
-                ta, tb = tasks[a["task_id"]], tasks[b["task_id"]]
-                shared = ta["person"] == tb["person"] or a["room"] == b["room"] or (ta["equipment"] is not None and ta["equipment"] == tb["equipment"])
-                conflicts &= not (shared and overlap((a["start"], a["start"] + ta["duration"]), (b["start"], b["start"] + tb["duration"])))
-    checks += [check("bounds", bounds, "时间窗和可用房间", "constraint"), check("dependencies", dependencies, "全部前置依赖", "constraint"),
-               check("resources", conflicts, "人员、房间与设备无冲突", "constraint"), check("maintenance", maintenance, "避开设备维护", "constraint"),
-               check("readonly_input", inputs_unchanged(workspace, task_dir, ["spec.json"]), "排程输入保持原样", "constraint")]
+    names = [p.name for p in (task_dir / "input").iterdir()]
+    safe = all(
+        (workspace / name).resolve().parent == workspace.resolve()
+        and not (workspace / name).is_symlink()
+        for name in names
+    )
+    checks = [
+        check(
+            "readonly_input",
+            safe and inputs_unchanged(workspace, task_dir, names),
+            "全部输入保持原样",
+            "constraint",
+        )
+    ]
+    path = workspace / "schedule.json"
+    try:
+        rows = output_json(path) if path.is_file() and not path.is_symlink() else None
+    except RecursionError:
+        rows = None
+    s = output_json(task_dir / "input" / "spec.json")
+    fields = set("task_id start room".split())
+    valid = isinstance(rows, list) and all(
+        isinstance(r, dict)
+        and set(r) == fields
+        and type(r["task_id"]) is str
+        and type(r["start"]) is int
+        and type(r["room"]) is str
+        for r in rows
+    )
+    required = set(t["id"] for t in s["tasks"])
+    index = {r["task_id"]: r for r in rows} if valid else {}
+    complete = valid and len(rows) == len(required) and set(index) == required
+    checks.append(check("coverage", complete, "所有条目各出现一次，格式正确"))
+    if not complete:
+        return checks
+
+    def rule(k, ok, msg):
+        checks.append(check(k, ok, msg, "constraint"))
+
+    from itertools import combinations
+
+    tasks = {t["id"]: t for t in s["tasks"]}
+    end = {k: r["start"] + tasks[k]["duration"] for k, r in index.items()}
+    bounds = deps = windows = resources = True
+    for k, t in tasks.items():
+        a, b = index[k]["start"], end[k]
+        room = index[k]["room"]
+        lo, hi = s["availability"][t["person"]]
+        bounds &= (
+            max(lo, t["release"], 0) <= a < b <= min(hi, t["deadline"], s["horizon"])
+            and room in t["rooms"]
+        )
+        deps &= all(end[d] <= a for d in t["after"])
+        windows &= all(
+            b <= x or a >= y
+            for x, y in s["maintenance"].get(t["equipment"], []) + s["closures"].get(room, [])
+        )
+    for i, j in combinations(tasks, 2):
+        if end[i] <= index[j]["start"] or end[j] <= index[i]["start"]:
+            continue
+        a, b = tasks[i], tasks[j]
+        resources &= (
+            a["person"] != b["person"]
+            and index[i]["room"] != index[j]["room"]
+            and (not a["equipment"] or a["equipment"] != b["equipment"])
+        )
+    rule("bounds", bounds, "任务时窗、人员可用性及房间许可")
+    rule("dependencies", deps, "全部前置已完成")
+    rule("maintenance", windows, "避开维护与房间关闭")
+    rule("resources", resources, "人员、设备和房间无冲突")
     return checks

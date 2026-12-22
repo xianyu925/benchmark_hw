@@ -1,0 +1,44 @@
+[
+  {
+    "id": "F1",
+    "project": "X",
+    "type": "note",
+    "closed": "2026-10-10"
+  },
+  {
+    "id": "F2",
+    "project": "X",
+    "type": "draft",
+    "closed": "2026-11-25"
+  },
+  {
+    "id": "F3",
+    "project": "Y",
+    "type": "draft",
+    "closed": "2026-11-01"
+  },
+  {
+    "id": "F4",
+    "project": "Y",
+    "type": "media",
+    "closed": "2026-11-20"
+  },
+  {
+    "id": "F5",
+    "project": "Z",
+    "type": "media",
+    "closed": "2026-09-01"
+  },
+  {
+    "id": "F6",
+    "project": "W",
+    "type": "note",
+    "closed": "2026-10-01"
+  },
+  {
+    "id": "F7",
+    "project": "Z",
+    "type": "draft",
+    "closed": "2026-11-24"
+  }
+]

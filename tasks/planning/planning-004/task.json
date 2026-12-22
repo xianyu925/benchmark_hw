@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "id": "planning-004",
+  "category": "planning",
+  "title": "按冷链与隔离条件分箱发货",
+  "owner": "C",
+  "status": "ready",
+  "tool_profile": "filesystem_terminal",
+  "agent_budget_seconds": 600,
+  "capabilities": [
+    "dependency_planning",
+    "execution_verification",
+    "constraint_following"
+  ]
+}

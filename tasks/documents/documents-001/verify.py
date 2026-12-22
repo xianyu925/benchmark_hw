@@ -1,19 +1,75 @@
-from bench.checks import check, output_json, inputs_unchanged
+from bench.checks import check, inputs_unchanged, output_json
+
+# Independently annotated cases for the fixed input documents.
+EXPECTED = [
+    {"request_id": "Q1", "decision": "approve", "evidence": ["N1", "N2"]},
+    {"request_id": "Q2", "decision": "reject", "evidence": ["N1", "N2"]},
+    {"request_id": "Q3", "decision": "approve", "evidence": ["N2", "N3"]},
+    {"request_id": "Q4", "decision": "reject", "evidence": ["N2", "N3"]},
+    {"request_id": "Q5", "decision": "approve", "evidence": ["V1-1"]},
+    {"request_id": "Q6", "decision": "reject", "evidence": ["V1-1"]},
+    {"request_id": "Q7", "decision": "approve", "evidence": ["N2", "N3"]},
+    {"request_id": "Q8", "decision": "reject", "evidence": ["N2", "N3"]},
+    {"request_id": "Q9", "decision": "reject", "evidence": ["N1", "N2"]},
+    {"request_id": "Q10", "decision": "reject", "evidence": ["V1-1"]},
+    {"request_id": "Q11", "decision": "approve", "evidence": ["N2", "N3"]},
+    {"request_id": "Q12", "decision": "reject", "evidence": ["N1", "N2", "R1"]},
+]
+
 
 def evaluate(workspace, task_dir):
-    rows = output_json(workspace / "decisions.json")
-    expected = {"Q1": ("approve", {"N1", "N2"}, {"N1", "N2"}),
-                "Q2": ("reject", {"N1"}, {"N1", "N2"}),
-                "Q3": ("approve", {"N3", "N2"}, {"N1", "N2", "N3"}),
-                "Q4": ("reject", {"N2"}, {"N1", "N2", "N3"})}
-    valid = isinstance(rows, list) and len(rows) == 4 and all(isinstance(r, dict) and isinstance(r.get("request_id"), str) for r in rows)
+    names = [p.name for p in (task_dir / "input").iterdir()]
+    safe = all(
+        (workspace / name).resolve().parent == workspace.resolve()
+        and not (workspace / name).is_symlink()
+        for name in names
+    )
+    checks = [
+        check(
+            "readonly_input",
+            safe and inputs_unchanged(workspace, task_dir, names),
+            "全部输入保持原样",
+            "constraint",
+        )
+    ]
+    path = workspace / "decisions.json"
+    try:
+        rows = output_json(path) if path.is_file() and not path.is_symlink() else None
+    except RecursionError:
+        rows = None
+    valid = isinstance(rows, list) and all(
+        isinstance(row, dict) and set(row) == set(EXPECTED[0]) and isinstance(row.get("request_id"), str)
+        for row in rows
+    )
     index = {r["request_id"]: r for r in rows} if valid else {}
-    decisions = set(index) == set(expected) and all(index[k].get("decision") == v[0] for k, v in expected.items())
-    evidence_ok = set(index) == set(expected)
-    for key, (_, required, allowed) in expected.items():
-        evidence = index.get(key, {}).get("evidence")
-        evidence_ok &= isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)
-        if isinstance(evidence, list) and all(isinstance(e, str) for e in evidence):
-            evidence_ok &= required <= set(evidence) <= allowed
-    return [check("decisions", decisions, "全部申请的决定正确"), check("evidence", evidence_ok, "必要且有效的条款证据", "constraint"),
-            check("readonly_inputs", inputs_unchanged(workspace, task_dir, ["rules_v1.md", "rules_v2.md", "requests.json"]), "制度与申请保持原样", "constraint")]
+    complete = valid and len(rows) == len(EXPECTED) and set(index) == {r["request_id"] for r in EXPECTED}
+    checks.append(check("coverage", complete, "逐项输出，标识唯一且字段齐全"))
+    if not complete:
+        return checks
+    for expected in EXPECTED:
+        item = expected["request_id"]
+        actual = index[item]["decision"]
+        value = expected["decision"]
+        checks.append(
+            check(
+                item + ".decision",
+                type(actual) is type(value) and actual == value,
+                item + " 审核决定",
+                "goal",
+            )
+        )
+    for expected in EXPECTED:
+        item = expected["request_id"]
+        actual = index[item]["evidence"]
+        value = expected["evidence"]
+        checks.append(
+            check(
+                item + ".evidence",
+                isinstance(actual, list)
+                and all(isinstance(x, str) for x in actual)
+                and sorted(actual) == sorted(value),
+                item + " 适用条款",
+                "constraint",
+            )
+        )
+    return checks

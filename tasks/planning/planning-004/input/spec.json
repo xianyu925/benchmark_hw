@@ -1,0 +1,95 @@
+{
+  "budget": 17,
+  "boxes": {
+    "I": {
+      "max_weight": 8,
+      "max_volume": 9,
+      "cold": true,
+      "fee": 7
+    },
+    "J": {
+      "max_weight": 7,
+      "max_volume": 8,
+      "cold": true,
+      "fee": 6
+    },
+    "K": {
+      "max_weight": 9,
+      "max_volume": 9,
+      "cold": false,
+      "fee": 4
+    },
+    "L": {
+      "max_weight": 7,
+      "max_volume": 7,
+      "cold": false,
+      "fee": 5
+    }
+  },
+  "items": {
+    "a": {
+      "weight": 4,
+      "volume": 2,
+      "cold": true
+    },
+    "b": {
+      "weight": 3,
+      "volume": 3,
+      "cold": true
+    },
+    "c": {
+      "weight": 2,
+      "volume": 3,
+      "cold": false
+    },
+    "d": {
+      "weight": 2,
+      "volume": 4,
+      "cold": false
+    },
+    "e": {
+      "weight": 3,
+      "volume": 2,
+      "cold": false
+    },
+    "f": {
+      "weight": 4,
+      "volume": 3,
+      "cold": false
+    },
+    "g": {
+      "weight": 2,
+      "volume": 2,
+      "cold": false
+    },
+    "h": {
+      "weight": 2,
+      "volume": 3,
+      "cold": false
+    }
+  },
+  "together": [
+    [
+      "a",
+      "c"
+    ],
+    [
+      "e",
+      "f"
+    ]
+  ],
+  "apart": [
+    [
+      "a",
+      "b"
+    ],
+    [
+      "d",
+      "e"
+    ],
+    [
+      "g",
+      "h"
+    ]
+  ]
+}

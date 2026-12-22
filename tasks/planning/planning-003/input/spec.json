@@ -1,0 +1,101 @@
+{
+  "min": 2,
+  "max": 3,
+  "staff": {
+    "A": [
+      "lead",
+      "audio"
+    ],
+    "B": [
+      "lead",
+      "light"
+    ],
+    "C": [
+      "lead",
+      "video"
+    ],
+    "D": [
+      "video",
+      "audio"
+    ],
+    "E": [
+      "light",
+      "audio"
+    ],
+    "F": [
+      "video",
+      "light"
+    ]
+  },
+  "off": {
+    "A": [
+      "S3"
+    ],
+    "B": [
+      "S4"
+    ],
+    "C": [
+      "S1"
+    ],
+    "D": [
+      "S2"
+    ],
+    "E": [
+      "S6"
+    ],
+    "F": [
+      "S5"
+    ]
+  },
+  "shifts": [
+    {
+      "id": "S1",
+      "need": [
+        "audio",
+        "video"
+      ]
+    },
+    {
+      "id": "S2",
+      "need": [
+        "audio",
+        "light"
+      ]
+    },
+    {
+      "id": "S3",
+      "need": [
+        "light",
+        "video"
+      ]
+    },
+    {
+      "id": "S4",
+      "need": [
+        "video",
+        "audio"
+      ]
+    },
+    {
+      "id": "S5",
+      "need": [
+        "audio",
+        "light"
+      ]
+    },
+    {
+      "id": "S6",
+      "need": [
+        "video",
+        "light"
+      ]
+    },
+    {
+      "id": "S7",
+      "need": [
+        "audio",
+        "light"
+      ]
+    }
+  ]
+}

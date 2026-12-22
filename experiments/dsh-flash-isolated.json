@@ -1,0 +1,41 @@
+{
+  "model": "deepseek-flash",
+  "model_version": "DeepSeek-V4.1-Flash-1017",
+  "provider": "deepseek-official",
+  "api_base_url": "https://api.deepseek.com",
+  "agent_framework": "DeepSeek Harness (dsh)",
+  "agent_framework_version": "0.3.0-rc.1",
+  "temperature": null,
+  "seed": null,
+  "reasoning_effort": "high",
+  "browser_channel": "msedge",
+  "budget_seconds": 600,
+  "tool_permissions": {
+    "filesystem": "One workspace mounted at /work, read-only root, temporary /tmp",
+    "terminal": "workspace_shell: Alpine sh, Python 3.13, one fresh Docker container per command",
+    "network": "DSH provider only, no network in tool container",
+    "delegation": "disabled",
+    "browser": "Playwright browser tools only; task service origin only; native filesystem/terminal disabled",
+    "business_api": "task loopback service only; task documents only; native filesystem/terminal disabled"
+  },
+  "sampling_note": "temperature and seed use provider/DSH defaults; they are not overridden",
+  "command": [
+    "{python}",
+    "{repo}/tools/isolated_dsh.py",
+    "--config",
+    "{config}",
+    "--workspace",
+    "{workspace}",
+    "--prompt",
+    "{prompt}",
+    "--trace",
+    "{trace}",
+    "--base-url",
+    "{base_url}"
+  ],
+  "docker_image": "sha256:1acc583eae14dc672aeab2274861c1283ed5a631556b4417169588d4328a7f7a",
+  "isolation_sha256": {
+    "isolated_dsh.py": "4fdccd0002fbcd78be3f883ff5a68482083416a0c5146ed1640aeb6b75251e61",
+    "workspace.mjs": "70e69fbcdd33c39dd691b824f67731681f604bd6d359d2aadfe6240ee2b7437b"
+  }
+}

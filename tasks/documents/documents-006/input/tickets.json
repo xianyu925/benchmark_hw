@@ -1,0 +1,68 @@
+[
+  {
+    "id": "T1",
+    "created": 510,
+    "level": "P1",
+    "pauses": []
+  },
+  {
+    "id": "T2",
+    "created": 700,
+    "level": "P1",
+    "pauses": [
+      [
+        710,
+        800
+      ],
+      [
+        795,
+        810
+      ]
+    ]
+  },
+  {
+    "id": "T3",
+    "created": 980,
+    "level": "P2",
+    "pauses": [
+      [
+        1000,
+        2010
+      ]
+    ]
+  },
+  {
+    "id": "T4",
+    "created": 2150,
+    "level": "P2",
+    "pauses": []
+  },
+  {
+    "id": "T5",
+    "created": 2290,
+    "level": "P1",
+    "pauses": []
+  },
+  {
+    "id": "T6",
+    "created": 1980,
+    "level": "P1",
+    "pauses": [
+      [
+        1980,
+        2010
+      ]
+    ]
+  },
+  {
+    "id": "T7",
+    "created": 720,
+    "level": "P1",
+    "pauses": [
+      [
+        750,
+        900
+      ]
+    ]
+  }
+]

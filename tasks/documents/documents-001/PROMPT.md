@@ -1,6 +1,8 @@
-# 审核设备借用申请
-阅读 rules_v1.md、rules_v2.md、requests.json。这些均为本题自拟材料，全部输入只读。
-对每个申请输出决定 approve/reject 和依据条款ID；规则版本以申请日期判断，v2 生效后替代 v1。
-输出 decisions.json，为对象数组，每项含 request_id、decision、evidence；evidence 是条款ID数组。
-evidence 必须包括决定所必需的条款，可包含其他适用条款，不得引用失效版本或不适用的例外条款。
-本题只进行规则判断，不修改预约系统。无需输出自由文本长报告。
+# 复核跨版本设备借用及特批撤销
+
+按申请日期 date 和当日有效的授权逐笔审核。输出 request_id、decision（approve 或 reject）、evidence（无重复条款 ID 数组）。
+旧版只列 V1-1。新版不论通过与否均须列 N2 和实际适用的唯一时长条款。仅当特批在申请当日已被撤销时追加 R1。不得列无效条款。
+
+资源：`rules_v1.md`、`rules_v2.md`、`revoked.json`、`requests.json`。均为自拟材料，所有输入文件只读。仅使用当前工作区内的文件和本地终端，禁止联网。
+
+在工作区根目录写入 `decisions.json`，使用 UTF-8 JSON 对象数组，字段严格按题面给出，不加额外字段，数值均为整数，标识符为字符串。除明确要求的排序外，行序不限。

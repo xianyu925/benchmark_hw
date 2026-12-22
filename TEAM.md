@@ -4,7 +4,7 @@
 |---|---|---|---:|
 | A | 周家超 / 241880377 / Dusty Woods | code / environment | 13 |
 | B | 待填写 | data / database | 13 |
-| C | 待填写 | documents / planning | 12 |
+| C | 方丁龙 / 241880393 / vincent123421 | documents / planning | 12 |
 | D | 待填写 | browser / api | 12 |
 
 题号见docs/task_plan.csv。每个人承担完整题目材料与实验；公共模块负责人负责整合。

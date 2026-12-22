@@ -1,13 +1,17 @@
 {
-  "horizon": 7,
+  "horizon": 11,
   "availability": {
     "Lin": [
       0,
-      6
+      9
     ],
     "Chen": [
       0,
-      7
+      10
+    ],
+    "Wu": [
+      2,
+      11
     ]
   },
   "maintenance": {
@@ -15,6 +19,30 @@
       [
         2,
         3
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "M2": [
+      [
+        5,
+        6
+      ]
+    ]
+  },
+  "closures": {
+    "R2": [
+      [
+        3,
+        4
+      ]
+    ],
+    "R3": [
+      [
+        6,
+        7
       ]
     ]
   },
@@ -27,7 +55,22 @@
         "R1"
       ],
       "equipment": null,
-      "after": []
+      "after": [],
+      "release": 0,
+      "deadline": 2
+    },
+    {
+      "id": "assay-b",
+      "duration": 2,
+      "person": "Chen",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": "M1",
+      "after": [],
+      "release": 0,
+      "deadline": 6
     },
     {
       "id": "assay-a",
@@ -40,18 +83,36 @@
       "equipment": "M1",
       "after": [
         "prep"
-      ]
+      ],
+      "release": 2,
+      "deadline": 6
     },
     {
-      "id": "assay-b",
+      "id": "calibrate",
       "duration": 2,
-      "person": "Chen",
+      "person": "Wu",
+      "rooms": [
+        "R3"
+      ],
+      "equipment": "M2",
+      "after": [],
+      "release": 2,
+      "deadline": 5
+    },
+    {
+      "id": "wash",
+      "duration": 1,
+      "person": "Lin",
       "rooms": [
         "R1",
-        "R2"
+        "R3"
       ],
-      "equipment": "M1",
-      "after": []
+      "equipment": null,
+      "after": [
+        "assay-a"
+      ],
+      "release": 5,
+      "deadline": 7
     },
     {
       "id": "report",
@@ -64,7 +125,41 @@
       "after": [
         "assay-a",
         "assay-b"
-      ]
+      ],
+      "release": 5,
+      "deadline": 8
+    },
+    {
+      "id": "scan",
+      "duration": 2,
+      "person": "Wu",
+      "rooms": [
+        "R1",
+        "R3"
+      ],
+      "equipment": "M1",
+      "after": [
+        "calibrate",
+        "wash"
+      ],
+      "release": 6,
+      "deadline": 10
+    },
+    {
+      "id": "sign",
+      "duration": 1,
+      "person": "Chen",
+      "rooms": [
+        "R2",
+        "R3"
+      ],
+      "equipment": null,
+      "after": [
+        "report",
+        "scan"
+      ],
+      "release": 8,
+      "deadline": 10
     }
   ]
 }

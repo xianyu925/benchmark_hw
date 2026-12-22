@@ -1,0 +1,92 @@
+[
+  {
+    "id": "b3",
+    "seq": 3,
+    "person": "Lin",
+    "day": 1,
+    "ticket": "T3",
+    "kind": "taxi",
+    "cents": 5000
+  },
+  {
+    "id": "b1",
+    "seq": 1,
+    "person": "Lin",
+    "day": 1,
+    "ticket": "T1",
+    "kind": "taxi",
+    "cents": 8000
+  },
+  {
+    "id": "b2",
+    "seq": 2,
+    "person": "Lin",
+    "day": 1,
+    "ticket": "T2",
+    "kind": "gift",
+    "cents": 900
+  },
+  {
+    "id": "b4",
+    "seq": 4,
+    "person": "Lin",
+    "day": 1,
+    "ticket": "T4",
+    "kind": "meal",
+    "cents": 3000
+  },
+  {
+    "id": "b5",
+    "seq": 5,
+    "person": "Lin",
+    "day": 2,
+    "ticket": "T4",
+    "kind": "taxi",
+    "cents": 1000
+  },
+  {
+    "id": "b6",
+    "seq": 6,
+    "person": "Xu",
+    "day": 1,
+    "ticket": "T2",
+    "kind": "meal",
+    "cents": 4500
+  },
+  {
+    "id": "b7",
+    "seq": 7,
+    "person": "Xu",
+    "day": 1,
+    "ticket": "T0",
+    "kind": "gift",
+    "cents": 500
+  },
+  {
+    "id": "b8",
+    "seq": 8,
+    "person": "Lin",
+    "day": 2,
+    "ticket": "T8",
+    "kind": "taxi",
+    "cents": 5500
+  },
+  {
+    "id": "b9",
+    "seq": 9,
+    "person": "Lin",
+    "day": 2,
+    "ticket": "T9",
+    "kind": "meal",
+    "cents": 5000
+  },
+  {
+    "id": "b10",
+    "seq": 10,
+    "person": "Xu",
+    "day": 1,
+    "ticket": "T10",
+    "kind": "taxi",
+    "cents": 6000
+  }
+]
