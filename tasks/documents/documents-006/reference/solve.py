@@ -31,3 +31,32 @@ for t in read("tickets.json"):
 (root / "response.json").write_text(
     json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
 )
+
+
+# Reconcile the follow-up case without changing the original decision.
+extra = read("addendum.json")
+review = {}
+answers = [
+    [k, n] for k, t, n in read("events.json") if t == "human" and [k, n] not in extra["void"]
+] + extra["added"]
+for t in read("tickets.json"):
+    k = t["id"]
+    replies = [n for key, n in answers if key == k and n <= calendar["cutoff"]]
+    end = min(replies, default=calendar["cutoff"])
+    changes = {n: level for key, n, level in extra["changes"] if key == k}
+    points, breach, level = 0, -1, t["level"]
+    for m in range(t["created"], end):
+        level = changes.get(m, level)
+        if not any(a <= m < b for a, b in calendar["open"]):
+            continue
+        if any(a <= m < b for a, b in t["pauses"] + extra["outages"]):
+            continue
+        points += 2 if level == "P1" else 1
+        if points > 120 and breach < 0:
+            breach = m
+    labels = ["ON_TIME", "LATE"] if replies else ["OPEN", "OVERDUE"]
+    review[k] = [points, breach, labels[points > 120]]
+
+(root / "review.json").write_text(
+    json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+)

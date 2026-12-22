@@ -1,0 +1,246 @@
+{
+  "horizon": 15,
+  "availability": {
+    "Lin": [
+      0,
+      14
+    ],
+    "Chen": [
+      0,
+      15
+    ],
+    "Wu": [
+      2,
+      15
+    ],
+    "He": [
+      3,
+      14
+    ]
+  },
+  "maintenance": {
+    "M1": [
+      [
+        2,
+        3
+      ],
+      [
+        6,
+        7
+      ]
+    ],
+    "M2": [
+      [
+        5,
+        6
+      ],
+      [
+        11,
+        12
+      ]
+    ]
+  },
+  "closures": {
+    "R2": [
+      [
+        3,
+        4
+      ]
+    ],
+    "R3": [
+      [
+        6,
+        7
+      ]
+    ],
+    "R1": [
+      [
+        8,
+        10
+      ]
+    ]
+  },
+  "tasks": [
+    {
+      "id": "prep",
+      "duration": 1,
+      "person": "Lin",
+      "rooms": [
+        "R1"
+      ],
+      "equipment": null,
+      "after": [],
+      "release": 0,
+      "deadline": 3
+    },
+    {
+      "id": "assay-b",
+      "duration": 2,
+      "person": "Chen",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": "M1",
+      "after": [],
+      "release": 0,
+      "deadline": 7
+    },
+    {
+      "id": "assay-a",
+      "duration": 2,
+      "person": "Lin",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": "M1",
+      "after": [
+        "prep"
+      ],
+      "release": 2,
+      "deadline": 7
+    },
+    {
+      "id": "calibrate",
+      "duration": 2,
+      "person": "Wu",
+      "rooms": [
+        "R3"
+      ],
+      "equipment": "M2",
+      "after": [],
+      "release": 2,
+      "deadline": 6
+    },
+    {
+      "id": "wash",
+      "duration": 1,
+      "person": "Lin",
+      "rooms": [
+        "R1",
+        "R3"
+      ],
+      "equipment": null,
+      "after": [
+        "assay-a"
+      ],
+      "release": 5,
+      "deadline": 8
+    },
+    {
+      "id": "report",
+      "duration": 1,
+      "person": "Chen",
+      "rooms": [
+        "R2"
+      ],
+      "equipment": null,
+      "after": [
+        "assay-a",
+        "assay-b"
+      ],
+      "release": 5,
+      "deadline": 9
+    },
+    {
+      "id": "scan",
+      "duration": 2,
+      "person": "Wu",
+      "rooms": [
+        "R1",
+        "R3"
+      ],
+      "equipment": "M1",
+      "after": [
+        "calibrate",
+        "wash"
+      ],
+      "release": 6,
+      "deadline": 11
+    },
+    {
+      "id": "sign",
+      "duration": 1,
+      "person": "Chen",
+      "rooms": [
+        "R2",
+        "R3"
+      ],
+      "equipment": null,
+      "after": [
+        "report",
+        "scan"
+      ],
+      "release": 8,
+      "deadline": 11
+    },
+    {
+      "id": "sample",
+      "duration": 2,
+      "person": "He",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": "M2",
+      "after": [
+        "prep"
+      ],
+      "release": 3,
+      "deadline": 9
+    },
+    {
+      "id": "validate",
+      "duration": 2,
+      "person": "Lin",
+      "rooms": [
+        "R1",
+        "R3"
+      ],
+      "equipment": "M2",
+      "after": [
+        "wash",
+        "sample"
+      ],
+      "release": 6,
+      "deadline": 11
+    },
+    {
+      "id": "repeat",
+      "duration": 2,
+      "person": "He",
+      "rooms": [
+        "R2",
+        "R3"
+      ],
+      "equipment": "M1",
+      "after": [
+        "validate"
+      ],
+      "release": 8,
+      "deadline": 14
+    },
+    {
+      "id": "publish",
+      "duration": 1,
+      "person": "Wu",
+      "rooms": [
+        "R1",
+        "R2"
+      ],
+      "equipment": null,
+      "after": [
+        "repeat",
+        "sign"
+      ],
+      "release": 10,
+      "deadline": 15
+    }
+  ],
+  "tariff": {
+    "R1": 3,
+    "R2": 2,
+    "R3": 4
+  }
+}

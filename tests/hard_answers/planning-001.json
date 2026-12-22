@@ -1,0 +1,70 @@
+{
+  "feasible": 4608,
+  "optimal": 24,
+  "plan": [
+    {
+      "room": "R3",
+      "start": 3,
+      "task_id": "calibrate"
+    },
+    {
+      "room": "R1",
+      "start": 2,
+      "task_id": "prep"
+    },
+    {
+      "room": "R2",
+      "start": 4,
+      "task_id": "assay-a"
+    },
+    {
+      "room": "R2",
+      "start": 0,
+      "task_id": "assay-b"
+    },
+    {
+      "room": "R1",
+      "start": 6,
+      "task_id": "wash"
+    },
+    {
+      "room": "R2",
+      "start": 7,
+      "task_id": "sample"
+    },
+    {
+      "room": "R2",
+      "start": 6,
+      "task_id": "report"
+    },
+    {
+      "room": "R3",
+      "start": 9,
+      "task_id": "validate"
+    },
+    {
+      "room": "R3",
+      "start": 7,
+      "task_id": "scan"
+    },
+    {
+      "room": "R2",
+      "start": 10,
+      "task_id": "sign"
+    },
+    {
+      "room": "R2",
+      "start": 11,
+      "task_id": "repeat"
+    },
+    {
+      "room": "R2",
+      "start": 13,
+      "task_id": "publish"
+    }
+  ],
+  "score": [
+    14,
+    52
+  ]
+}

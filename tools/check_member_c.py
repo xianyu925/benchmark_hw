@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 from bench import cli
-from test_member_c import CASES, altered
+from test_member_c import CASES, review_case
 from tools.verify_evidence import verify
 
 
@@ -27,9 +27,10 @@ def main():
         if not success:
             raise RuntimeError(ref.name)
         index[tid] = {"reference": save(ref, True, "reference")}
-        for case, candidate in [("independent", rows), ("counterexample", altered(tid, 0))]:
+        for case, candidate in [("independent", rows), ("counterexample", rows)]:
             run = cli.prepare(tid)
             cli.write_json(run / "workspace" / (name + ".json"), candidate)
+            cli.write_json(run / "workspace" / "review.json", review_case(tid, case == "counterexample"))
             cli.evaluate(run)
             index[tid][case] = save(run, case == "independent", case)
     folder = ROOT / "results/c-offline"

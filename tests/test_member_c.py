@@ -180,7 +180,45 @@ def altered(tid, n):
     return rows
 
 
+def review_case(tid, wrong=False):
+    target = Path(__file__).parent / "hard_answers" / (tid + ".json")
+    data = json.loads(target.read_text(encoding="utf8"))
+    if wrong:
+        if tid.startswith("planning"):
+            data["optimal"] += 1
+        else:
+            key, slot, new = {
+                "documents-001": ("Q11", 0, "BOOKED"),
+                "documents-002": ("K2", 3, "M10"),
+                "documents-003": ("b6", 1, "FULL"),
+                "documents-004": ("F1", 1, "2026-12-08"),
+                "documents-005": ("allocation", "B", "S1"),
+                "documents-006": ("T4", 1, 2288),
+            }[tid]
+            data[key][slot] = new
+    return data
+
+
 class MemberCTests(unittest.TestCase):
+    def test_packing_all_optima_and_suboptimal(self):
+        from tools.verify_c_counts import packs
+
+        task = cli.find_task("planning-004")
+        verify = runpy.run_path(str(task / "verify.py"))["follow_up"]
+        answer = review_case("planning-004")
+        optima = 0
+        rejected = False
+        for score, plan in packs(cli.read_json(task / "input/addendum.json")):
+            if list(score) == answer["score"]:
+                self.assertTrue(all(c["passed"] for c in verify(answer | {"plan": plan}, task)))
+                optima += 1
+            elif not rejected:
+                checks = verify(answer | {"plan": plan, "score": list(score)}, task)
+                self.assertEqual([c["id"] for c in checks if not c["passed"]], ["review.best"])
+                rejected = True
+        self.assertTrue(rejected)
+        self.assertEqual(optima, 2)
+
     def test_isolated_profile_is_pinned(self):
         config = cli.load_config(cli.ROOT / "experiments/dsh-flash-isolated.json")
         self.assertEqual(config, isolated_dsh.isolated_config())
@@ -201,6 +239,27 @@ class MemberCTests(unittest.TestCase):
                     self.assertEqual(len(checks), len({c["id"] for c in checks}))
                     return all(c["passed"] for c in checks)
 
+                second = w / "review.json"
+                cli.write_json(path, rows)
+                self.assertFalse(accepted(), "first stage alone must fail")
+                second.write_bytes(b"[")
+                self.assertFalse(accepted())
+                for bad_review in [None, {}, [None], review_case(tid, True)]:
+                    cli.write_json(second, bad_review)
+                    self.assertFalse(accepted())
+                valid_review = review_case(tid)
+                if tid.startswith("planning"):
+                    for field, new in [
+                        ("optimal", True),
+                        ("feasible", 0),
+                        ("score", [0, 0]),
+                        ("plan", valid_review["plan"][:-1]),
+                        ("plan", [None]),
+                    ]:
+                        cli.write_json(second, valid_review | {field: new})
+                        self.assertFalse(accepted())
+                cli.write_json(second, valid_review)
+                path.unlink()
                 self.assertFalse(accepted())
                 path.write_bytes(b"{")
                 self.assertFalse(accepted())

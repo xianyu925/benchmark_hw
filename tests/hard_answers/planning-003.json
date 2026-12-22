@@ -1,0 +1,60 @@
+{
+  "feasible": 26,
+  "optimal": 20,
+  "plan": [
+    {
+      "lead": "B",
+      "shift": "S1",
+      "support": "D"
+    },
+    {
+      "lead": "A",
+      "shift": "S2",
+      "support": "F"
+    },
+    {
+      "lead": "C",
+      "shift": "S3",
+      "support": "B"
+    },
+    {
+      "lead": "A",
+      "shift": "S4",
+      "support": "D"
+    },
+    {
+      "lead": "B",
+      "shift": "S5",
+      "support": "E"
+    },
+    {
+      "lead": "C",
+      "shift": "S6",
+      "support": "F"
+    },
+    {
+      "lead": "A",
+      "shift": "S7",
+      "support": "E"
+    },
+    {
+      "lead": "C",
+      "shift": "S8",
+      "support": "D"
+    },
+    {
+      "lead": "B",
+      "shift": "S9",
+      "support": "F"
+    },
+    {
+      "lead": "C",
+      "shift": "S10",
+      "support": "E"
+    }
+  ],
+  "score": [
+    3,
+    34
+  ]
+}

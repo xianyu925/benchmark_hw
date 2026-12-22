@@ -1,0 +1,226 @@
+{
+  "waves": [
+    9,
+    10,
+    10,
+    10,
+    10,
+    9
+  ],
+  "replicas": [
+    [
+      "cache1",
+      "cache2"
+    ],
+    [
+      "ui1",
+      "ui2"
+    ],
+    [
+      "db",
+      "backup"
+    ],
+    [
+      "worker1",
+      "worker2"
+    ],
+    [
+      "proxy",
+      "ui2"
+    ],
+    [
+      "metrics",
+      "audit"
+    ]
+  ],
+  "components": {
+    "db": {
+      "cost": 3,
+      "rollback": 2,
+      "after": [],
+      "allowed": [
+        1
+      ]
+    },
+    "config": {
+      "cost": 2,
+      "rollback": 1,
+      "after": [],
+      "allowed": [
+        1,
+        2
+      ]
+    },
+    "backup": {
+      "cost": 2,
+      "rollback": 2,
+      "after": [
+        "db"
+      ],
+      "allowed": [
+        2,
+        3,
+        4
+      ]
+    },
+    "cache1": {
+      "cost": 3,
+      "rollback": 3,
+      "after": [
+        "db"
+      ],
+      "allowed": [
+        2,
+        3,
+        4
+      ]
+    },
+    "cache2": {
+      "cost": 3,
+      "rollback": 2,
+      "after": [
+        "db"
+      ],
+      "allowed": [
+        2,
+        3,
+        4
+      ]
+    },
+    "api": {
+      "cost": 3,
+      "rollback": 2,
+      "after": [
+        "config"
+      ],
+      "allowed": [
+        2,
+        3,
+        4
+      ]
+    },
+    "ui1": {
+      "cost": 2,
+      "rollback": 1,
+      "after": [
+        "config"
+      ],
+      "allowed": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "ui2": {
+      "cost": 2,
+      "rollback": 1,
+      "after": [
+        "config"
+      ],
+      "allowed": [
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    "audit": {
+      "cost": 3,
+      "rollback": 2,
+      "after": [
+        "backup",
+        "api"
+      ],
+      "allowed": [
+        4,
+        5
+      ]
+    },
+    "proxy": {
+      "cost": 2,
+      "rollback": 1,
+      "after": [
+        "config"
+      ],
+      "allowed": [
+        2,
+        3,
+        4
+      ]
+    },
+    "worker1": {
+      "cost": 3,
+      "rollback": 2,
+      "after": [
+        "api"
+      ],
+      "allowed": [
+        3,
+        4,
+        5
+      ]
+    },
+    "worker2": {
+      "cost": 3,
+      "rollback": 3,
+      "after": [
+        "api"
+      ],
+      "allowed": [
+        3,
+        4,
+        5
+      ]
+    },
+    "gateway": {
+      "cost": 2,
+      "rollback": 3,
+      "after": [
+        "proxy",
+        "cache2"
+      ],
+      "allowed": [
+        4,
+        5,
+        6
+      ]
+    },
+    "metrics": {
+      "cost": 2,
+      "rollback": 1,
+      "after": [
+        "backup"
+      ],
+      "allowed": [
+        3,
+        4,
+        5
+      ]
+    },
+    "sync": {
+      "cost": 2,
+      "rollback": 2,
+      "after": [
+        "worker1",
+        "worker2"
+      ],
+      "allowed": [
+        5,
+        6
+      ]
+    },
+    "final": {
+      "cost": 2,
+      "rollback": 2,
+      "after": [
+        "gateway",
+        "audit",
+        "metrics"
+      ],
+      "allowed": [
+        6
+      ]
+    }
+  }
+}

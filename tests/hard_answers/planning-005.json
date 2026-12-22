@@ -1,0 +1,74 @@
+{
+  "feasible": 43,
+  "optimal": 11,
+  "plan": [
+    {
+      "component": "config",
+      "wave": 1
+    },
+    {
+      "component": "db",
+      "wave": 1
+    },
+    {
+      "component": "api",
+      "wave": 2
+    },
+    {
+      "component": "cache2",
+      "wave": 2
+    },
+    {
+      "component": "ui2",
+      "wave": 2
+    },
+    {
+      "component": "backup",
+      "wave": 3
+    },
+    {
+      "component": "cache1",
+      "wave": 3
+    },
+    {
+      "component": "ui1",
+      "wave": 3
+    },
+    {
+      "component": "audit",
+      "wave": 4
+    },
+    {
+      "component": "proxy",
+      "wave": 4
+    },
+    {
+      "component": "worker1",
+      "wave": 4
+    },
+    {
+      "component": "gateway",
+      "wave": 5
+    },
+    {
+      "component": "metrics",
+      "wave": 5
+    },
+    {
+      "component": "worker2",
+      "wave": 5
+    },
+    {
+      "component": "final",
+      "wave": 6
+    },
+    {
+      "component": "sync",
+      "wave": 6
+    }
+  ],
+  "score": [
+    10,
+    133
+  ]
+}

@@ -43,3 +43,56 @@ else:
     raise ValueError("No route")
 
 (root / "route.json").write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+
+
+# Reconcile the follow-up case without changing the original decision.
+extra = read("addendum.json")
+best = None
+feasible = optimal = 0
+
+
+def record(score, candidate):
+    global best, feasible, optimal, witness
+    feasible += 1
+    if best is None or score < best:
+        best = score
+        optimal = 0
+        witness = candidate
+    if score == best:
+        optimal += 1
+
+
+stops = extra["stops"]
+pickup = {b: a for a, b in extra["pairs"]}
+
+
+def travel(pos, clock, load, cost, order, path):
+    if not order:
+        finish = clock + sum(pos)
+        if finish <= extra["return_by"]:
+            record((finish, cost), path)
+        return
+    for k in order:
+        p = stops[k]
+        if pickup.get(k) in order or load + p["delta"] > extra["capacity"]:
+            continue
+        distance = sum(abs(a - b) for a, b in zip(pos, p["xy"]))
+        start = max(p["window"][0], clock + distance)
+        if start <= p["window"][1]:
+            travel(
+                p["xy"],
+                start + extra["service"],
+                load + p["delta"],
+                cost + load * distance,
+                [j for j in order if j != k],
+                path + [dict(stop=k, start=start)],
+            )
+
+
+travel(extra["H"], 0, 0, 0, list(stops), [])
+
+review = dict(plan=witness, score=list(best), feasible=feasible, optimal=optimal)
+
+(root / "review.json").write_text(
+    json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+)

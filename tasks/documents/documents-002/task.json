@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "documents-002",
   "category": "documents",
-  "title": "合并多轮评审纪要中的未结行动项",
+  "title": "撤销历史决议并反查字段来源",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

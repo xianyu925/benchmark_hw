@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "documents-003",
   "category": "documents",
-  "title": "核算外勤票据与每日剩余额度",
+  "title": "重放冲销并追缴跨人重复报销",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

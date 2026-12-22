@@ -27,3 +27,38 @@ for r in read("requests.json"):
 (root / "decisions.json").write_text(
     json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
 )
+
+
+# Reconcile the follow-up case without changing the original decision.
+extra = read("addendum.json")
+from datetime import date, timedelta
+
+cases = {q["request_id"]: q for q in read("requests.json")}
+for seq, when, key, field, value in sorted(extra["edits"]):
+    if when <= extra["cutoff"] and seq not in extra["void"]:
+        cases[key][field] = value
+review = {}
+busy = {}
+for key in sorted(cases, key=lambda k: (cases[k]["date"], int(k[1:]))):
+    q = cases[key]
+    d = q["date"]
+    cancelled = revoked.get(key, "9999") <= d and q["special_permit"]
+    permit = q["special_permit"] and not cancelled
+    limit = 5 if permit else 3
+    evidence = ["N2", "N3" if permit else "N1"] + (["R1"] if cancelled else [])
+    if d < "2026-11-01":
+        limit, evidence = 7, ["V1-1"]
+    day = date.fromisoformat(d)
+    state, conflict = "RULE", ""
+    if q["trained"] and q["qualified"] and q["days"] <= limit:
+        if day in busy:
+            state, conflict = "BUSY", busy[day]
+        else:
+            state = "BOOKED"
+            for j in range(q["days"]):
+                busy[day + timedelta(days=j)] = key
+    review[key] = [state, conflict, sorted(evidence)]
+
+(root / "review.json").write_text(
+    json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+)

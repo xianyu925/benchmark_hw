@@ -1,7 +1,7 @@
 from bench.checks import check, inputs_unchanged, output_json
 
 
-def evaluate(workspace, task_dir):
+def original(workspace, task_dir):
     names = [p.name for p in (task_dir / "input").iterdir()]
     safe = all(
         (workspace / name).resolve().parent == workspace.resolve()
@@ -22,6 +22,11 @@ def evaluate(workspace, task_dir):
     except RecursionError:
         rows = None
     s = output_json(task_dir / "input" / "spec.json")
+    return checks + constraints(rows, s)
+
+
+def constraints(rows, s):
+    checks = []
     fields = set("component wave".split())
     valid = isinstance(rows, list) and all(
         isinstance(r, dict)
@@ -49,4 +54,53 @@ def evaluate(workspace, task_dir):
         group = [parts[k] for k, v in assign.items() if v == w]
         spare = limit - sum(p["cost"] for p in group)
         rule("wave" + str(w), bool(group) and all(p["rollback"] <= spare for p in group), "批次有任务且预留回滚容量")
+    return checks
+
+
+# Fixed instance certificate: [objective pair, feasible count, optimal count].
+CERTIFICATE = [[10, 133], 43, 11]
+
+
+def objective(rows, s):
+    p = s["components"]
+    groups = [[p[r["component"]] for r in rows if r["wave"] == w] for w in range(1, len(s["waves"]) + 1)]
+    peak = max(sum(v["cost"] for v in g) + max(v["rollback"] for v in g) for g in groups)
+    return [peak, sum(p[r["component"]]["cost"] * r["wave"] for r in rows)]
+
+
+def follow_up(value, task_dir):
+    valid = (
+        isinstance(value, dict)
+        and set(value) == {"plan", "score", "feasible", "optimal"}
+        and type(value["feasible"]) is int
+        and type(value["optimal"]) is int
+        and isinstance(value["score"], list)
+        and len(value["score"]) == 2
+        and all(type(x) is int for x in value["score"])
+    )
+    checks = [check("review.schema", valid, "复核方案、两个整数指标及两个精确计数")]
+    if not valid:
+        return checks
+    s = output_json(task_dir / "input" / "addendum.json")
+    plan = value["plan"]
+    tests = constraints(plan, s)
+    checks.extend([{**c, "id": "review." + c["id"]} for c in tests])
+    if not all(c["passed"] for c in tests):
+        return checks
+    score = objective(plan, s)
+    checks.append(check("review.replay", score == value["score"], "重算指标及附加规则"))
+    checks.append(check("review.best", score == CERTIFICATE[0], "满足两级最优目标"))
+    checks.append(check("review.feasible", value["feasible"] == CERTIFICATE[1], "全部可行方案计数"))
+    checks.append(check("review.optimal", value["optimal"] == CERTIFICATE[2], "并列最优方案计数"))
+    return checks
+
+
+def evaluate(workspace, task_dir):
+    checks = original(workspace, task_dir)
+    path = workspace / "review.json"
+    try:
+        value = output_json(path) if path.is_file() and not path.is_symlink() else None
+        checks.extend(follow_up(value, task_dir))
+    except RecursionError:
+        checks.append(check("review.depth", False, "结果嵌套过深"))
     return checks

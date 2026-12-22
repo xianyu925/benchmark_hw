@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "documents-004",
   "category": "documents",
-  "title": "编制档案到期和冻结处置清单",
+  "title": "推算跨项目关联档案最早销毁日",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

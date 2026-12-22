@@ -46,3 +46,60 @@ if not place(0):
 (root / "schedule.json").write_text(
     json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
 )
+
+
+# Reconcile the follow-up case without changing the original decision.
+extra = read("addendum.json")
+best = None
+feasible = optimal = 0
+
+
+def record(score, candidate):
+    global best, feasible, optimal, witness
+    feasible += 1
+    if best is None or score < best:
+        best = score
+        optimal = 0
+        witness = candidate
+    if score == best:
+        optimal += 1
+
+
+jobs = extra["tasks"]
+occupied = set()
+ends = {}
+chosen = []
+
+
+def search(i, cost):
+    if i == len(jobs):
+        record((max(ends.values()), cost), chosen.copy())
+        return
+    t = jobs[i]
+    p, e = t["person"], t["equipment"]
+    lo, hi = extra["availability"][p]
+    first = max([lo, t["release"]] + [ends[a] for a in t["after"]])
+    for a in range(first, min(hi, extra["horizon"], t["deadline"]) - t["duration"] + 1):
+        b = a + t["duration"]
+        for room in t["rooms"]:
+            closed = extra["maintenance"].get(e, []) + extra["closures"].get(room, [])
+            if any(a < y and b > x for x, y in closed):
+                continue
+            cells = {(r, j) for r in (room, p, e) if r for j in range(a, b)}
+            if cells & occupied:
+                continue
+            chosen.append(dict(task_id=t["id"], start=a, room=room))
+            ends[t["id"]] = b
+            occupied.update(cells)
+            search(i + 1, cost + t["duration"] * extra["tariff"][room])
+            occupied.difference_update(cells)
+            chosen.pop()
+
+
+search(0, 0)
+
+review = dict(plan=witness, score=list(best), feasible=feasible, optimal=optimal)
+
+(root / "review.json").write_text(
+    json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+)

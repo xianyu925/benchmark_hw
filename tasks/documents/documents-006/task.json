@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "documents-006",
   "category": "documents",
-  "title": "复算服务台首次响应时效",
+  "title": "重建升级后服务时钟与超时窗口",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

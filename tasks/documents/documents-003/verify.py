@@ -15,7 +15,7 @@ EXPECTED = [
 ]
 
 
-def evaluate(workspace, task_dir):
+def original(workspace, task_dir):
     names = [p.name for p in (task_dir / "input").iterdir()]
     safe = all(
         (workspace / name).resolve().parent == workspace.resolve()
@@ -65,4 +65,49 @@ def evaluate(workspace, task_dir):
                 "constraint",
             )
         )
+    return checks
+
+
+# Manually reconciled against both sets of source records.
+REVIEW = {
+    "b1": [0, "VOID", -6000, 10000],
+    "b2": [4200, "FULL", 4200, 5800],
+    "b3": [5800, "DAILY", 1800, 0],
+    "b4": [0, "VOID", 0, 0],
+    "b5": [1000, "FULL", 1000, 9000],
+    "b6": [0, "DUP", -4500, 10000],
+    "b7": [0, "DUP", 0, 10000],
+    "b8": [5100, "FULL", -400, 3900],
+    "b9": [3900, "DAILY", -600, 0],
+    "b10": [6000, "FULL", 500, 4000],
+}
+
+
+def equal(a, b):
+    if type(a) is not type(b):
+        return False
+    if isinstance(b, dict):
+        return a.keys() == b.keys() and all(equal(a[k], v) for k, v in b.items())
+    if isinstance(b, list):
+        return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def follow_up(value, task_dir):
+    valid = isinstance(value, dict) and value.keys() == REVIEW.keys()
+    checks = [check("review.coverage", valid, "复核记录键集合完整")]
+    if valid:
+        for key, expected in REVIEW.items():
+            checks.append(check("review." + key, equal(value[key], expected), key + " 的复核结果和依据一致"))
+    return checks
+
+
+def evaluate(workspace, task_dir):
+    checks = original(workspace, task_dir)
+    path = workspace / "review.json"
+    try:
+        value = output_json(path) if path.is_file() and not path.is_symlink() else None
+        checks.extend(follow_up(value, task_dir))
+    except RecursionError:
+        checks.append(check("review.depth", False, "结果嵌套过深"))
     return checks

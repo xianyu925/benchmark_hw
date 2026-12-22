@@ -33,3 +33,67 @@ else:
 (root / "rollout.json").write_text(
     json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
 )
+
+
+# Reconcile the follow-up case without changing the original decision.
+extra = read("addendum.json")
+best = None
+feasible = optimal = 0
+
+
+def record(score, candidate):
+    global best, feasible, optimal, witness
+    feasible += 1
+    if best is None or score < best:
+        best = score
+        optimal = 0
+        witness = candidate
+    if score == best:
+        optimal += 1
+
+
+parts = extra["components"]
+keys = list(parts)
+wave = {}
+loads = [0] * len(extra["waves"])
+buffers = loads.copy()
+
+
+def assign(i, delay):
+    if i == len(keys):
+        if min(loads) > 0:
+            record(
+                (max(a + b for a, b in zip(loads, buffers)), delay),
+                [dict(component=k, wave=v) for k, v in wave.items()],
+            )
+        return
+    k = keys[i]
+    p = parts[k]
+    for w in p["allowed"]:
+        if any(wave[d] >= w for d in p["after"]):
+            continue
+        if any(
+            (a == k and wave.get(b) == w) or (b == k and wave.get(a) == w) for a, b in extra["replicas"]
+        ):
+            continue
+        j = w - 1
+        reserve = max(buffers[j], p["rollback"])
+        if loads[j] + p["cost"] + reserve > extra["waves"][j]:
+            continue
+        old = buffers[j]
+        buffers[j] = reserve
+        loads[j] += p["cost"]
+        wave[k] = w
+        assign(i + 1, delay + p["cost"] * w)
+        del wave[k]
+        loads[j] -= p["cost"]
+        buffers[j] = old
+
+
+assign(0, 0)
+
+review = dict(plan=witness, score=list(best), feasible=feasible, optimal=optimal)
+
+(root / "review.json").write_text(
+    json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
+)

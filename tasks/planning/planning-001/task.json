@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "planning-001",
   "category": "planning",
-  "title": "安排双设备实验、清洗与复核",
+  "title": "优化四人实验的完工时间和场地费",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

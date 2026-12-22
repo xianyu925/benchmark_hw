@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "planning-006",
   "category": "planning",
-  "title": "安排展馆备货与跨日补货",
+  "title": "优化四周补货现金流与仓储压力",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

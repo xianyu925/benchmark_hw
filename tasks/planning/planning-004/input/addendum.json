@@ -1,0 +1,156 @@
+{
+  "budget": 32,
+  "boxes": {
+    "I": {
+      "max_weight": 8,
+      "max_volume": 9,
+      "cold": true,
+      "fee": 7
+    },
+    "J": {
+      "max_weight": 7,
+      "max_volume": 8,
+      "cold": true,
+      "fee": 6
+    },
+    "K": {
+      "max_weight": 9,
+      "max_volume": 9,
+      "cold": false,
+      "fee": 4
+    },
+    "L": {
+      "max_weight": 7,
+      "max_volume": 7,
+      "cold": false,
+      "fee": 5
+    },
+    "M": {
+      "max_weight": 11,
+      "max_volume": 12,
+      "cold": true,
+      "fee": 9
+    },
+    "N": {
+      "max_weight": 9,
+      "max_volume": 9,
+      "cold": false,
+      "fee": 5
+    }
+  },
+  "items": {
+    "a": {
+      "weight": 4,
+      "volume": 2,
+      "cold": true
+    },
+    "b": {
+      "weight": 3,
+      "volume": 3,
+      "cold": true
+    },
+    "c": {
+      "weight": 2,
+      "volume": 3,
+      "cold": false
+    },
+    "d": {
+      "weight": 2,
+      "volume": 4,
+      "cold": false
+    },
+    "e": {
+      "weight": 3,
+      "volume": 2,
+      "cold": false
+    },
+    "f": {
+      "weight": 4,
+      "volume": 3,
+      "cold": false
+    },
+    "g": {
+      "weight": 2,
+      "volume": 2,
+      "cold": false
+    },
+    "h": {
+      "weight": 2,
+      "volume": 3,
+      "cold": false
+    },
+    "i": {
+      "weight": 4,
+      "volume": 3,
+      "cold": true
+    },
+    "j": {
+      "weight": 3,
+      "volume": 2,
+      "cold": false
+    },
+    "k": {
+      "weight": 3,
+      "volume": 4,
+      "cold": false
+    },
+    "l": {
+      "weight": 1,
+      "volume": 3,
+      "cold": false
+    },
+    "m": {
+      "weight": 2,
+      "volume": 2,
+      "cold": false
+    }
+  },
+  "together": [
+    [
+      "a",
+      "c"
+    ],
+    [
+      "e",
+      "f"
+    ],
+    [
+      "j",
+      "m"
+    ]
+  ],
+  "apart": [
+    [
+      "a",
+      "b"
+    ],
+    [
+      "d",
+      "e"
+    ],
+    [
+      "g",
+      "h"
+    ],
+    [
+      "a",
+      "i"
+    ],
+    [
+      "f",
+      "i"
+    ],
+    [
+      "b",
+      "l"
+    ],
+    [
+      "d",
+      "k"
+    ],
+    [
+      "c",
+      "j"
+    ]
+  ]
+}

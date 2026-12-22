@@ -1,0 +1,62 @@
+{
+  "feasible": 13052,
+  "optimal": 2,
+  "plan": [
+    {
+      "box": "J",
+      "item": "a"
+    },
+    {
+      "box": "J",
+      "item": "c"
+    },
+    {
+      "box": "J",
+      "item": "l"
+    },
+    {
+      "box": "K",
+      "item": "j"
+    },
+    {
+      "box": "K",
+      "item": "k"
+    },
+    {
+      "box": "K",
+      "item": "m"
+    },
+    {
+      "box": "M",
+      "item": "b"
+    },
+    {
+      "box": "M",
+      "item": "d"
+    },
+    {
+      "box": "M",
+      "item": "g"
+    },
+    {
+      "box": "M",
+      "item": "i"
+    },
+    {
+      "box": "N",
+      "item": "e"
+    },
+    {
+      "box": "N",
+      "item": "f"
+    },
+    {
+      "box": "N",
+      "item": "h"
+    }
+  ],
+  "score": [
+    24,
+    12
+  ]
+}

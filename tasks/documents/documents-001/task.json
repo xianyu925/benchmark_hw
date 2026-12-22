@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "documents-001",
   "category": "documents",
-  "title": "复核跨版本设备借用及特批撤销",
+  "title": "追溯授权修订与占用冲突",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

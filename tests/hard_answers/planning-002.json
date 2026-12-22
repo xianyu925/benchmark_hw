@@ -1,0 +1,58 @@
+{
+  "feasible": 18,
+  "optimal": 1,
+  "plan": [
+    {
+      "start": 2,
+      "stop": "A"
+    },
+    {
+      "start": 5,
+      "stop": "B"
+    },
+    {
+      "start": 8,
+      "stop": "G"
+    },
+    {
+      "start": 12,
+      "stop": "D"
+    },
+    {
+      "start": 14,
+      "stop": "I"
+    },
+    {
+      "start": 18,
+      "stop": "C"
+    },
+    {
+      "start": 21,
+      "stop": "E"
+    },
+    {
+      "start": 25,
+      "stop": "J"
+    },
+    {
+      "start": 30,
+      "stop": "K"
+    },
+    {
+      "start": 32,
+      "stop": "F"
+    },
+    {
+      "start": 35,
+      "stop": "M"
+    },
+    {
+      "start": 39,
+      "stop": "L"
+    }
+  ],
+  "score": [
+    50,
+    96
+  ]
+}

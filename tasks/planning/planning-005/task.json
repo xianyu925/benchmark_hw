@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "planning-005",
   "category": "planning",
-  "title": "制定分批上线与回滚预留计划",
+  "title": "优化多批次上线峰值与累计等待",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [

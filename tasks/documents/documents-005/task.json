@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "documents-005",
   "category": "documents",
-  "title": "按采购补遗复核分包报价",
+  "title": "在供应商限额和联采折扣下重新定标",
   "owner": "C",
-  "status": "ready",
+  "status": "draft",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
