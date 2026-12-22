@@ -3,7 +3,7 @@
 | 占位成员 | 实际姓名 / 学号 / Git用户名 | 题目 | 计划数量 |
 |---|---|---|---:|
 | A | 周家超 / 241880377 / Dusty Woods | code / environment | 13 |
-| B | 待填写 | data / database | 13 |
+| B | 何云翔 / 241880463 / Xianyuh | data / database | 13 |
 | C | 待填写 | documents / planning | 12 |
 | D | 待填写 | browser / api | 12 |
 

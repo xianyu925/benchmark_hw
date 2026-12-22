@@ -1,6 +1,6 @@
 # B：实际贡献记录
 
-姓名/学号：待填写（用户尚未提供真实姓名与学号）
+姓名/学号：何云翔 / 241880463
 
 Git 用户名：Xianyuh（本机 `git config user.name`）。按实际工作追加记录，不预填未发生的实验与工时。
 
@@ -43,4 +43,4 @@ Git 用户名：Xianyuh（本机 `git config user.name`）。按实际工作追�
 - 正式 baseline 为冻结版本 `fc27398`（database-005 为 `c84c2e9`）下每题一次、无 `--pilot` 的真实运行：13/13 通过、44/44 检查、无超时/退出码异常/基础设施错误。`bench report` 因本机未加载其他成员运行而使全库总体 `success_rate=null`；B 切片通过率为 baseline 13/13、pilot 12/13，不得写成全组 50 题结果。
 - 两次 ACL 环境受影响 pilot 的 checker 验收虽为 4/4，但轨迹含 `SANDBOX_PREPARATION_FAILED`，已归档并排除。另有 `database-005` 修订前 pilot 因验收器口径过严而未计为有效；修订后已重跑。
 - 最终验证命令与结果：`python -m bench validate` → 30 题、0 error、0 warning；`python -m unittest discover -s tests` → 238 tests OK（226.238 s）；`tools/verify_evidence.py` → 60 份归档 OK、0 error。
-- `data-001`、`database-001` 是重建 demo，其余 11 题为新题；所有题面、输入、参考解、验收器与测试已提交到 `work/member-b`。真实姓名/学号尚未由用户提供，`TEAM.md` 与本人贡献记录中的身份字段仍待补填。
+- `data-001`、`database-001` 是重建 demo，其余 11 题为新题；所有题面、输入、参考解、验收器与测试已提交到 `work/member-b`。成员 B 的身份已登记为：何云翔 / 241880463 / Git 用户名 Xianyuh。

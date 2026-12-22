@@ -94,7 +94,7 @@ python -m bench reference data-001
 ```
 
 - 常规 Agent 运行命令为 `python -m bench run-agent <task_id> --config experiments/dsh-flash.json --pilot` 与去掉 `--pilot` 的正式 baseline。本机当前嵌套环境因上述 ACL 问题，启动真实运行前需先修复新 run 的 workspace/run 目录权限；不要将本地 wrapper 视为题目材料或把环境受影响尝试计入模型成绩。
-- B 的公开模块交付：`contributions/B.md` 记录实际提交与证据；本文件提供题名、能力标签、逐题指标、run_id、失败与修订口径，供报告统稿。`TEAM.md` 中 B 的姓名/学号仍待用户填写；本文件不编造身份信息。
+- B 的公开模块交付：`contributions/B.md` 记录实际提交与证据；本文件提供题名、能力标签、逐题指标、run_id、失败与修订口径，供报告统稿。`TEAM.md` 登记成员 B 身份为：何云翔 / 241880463 / Git 用户名 Xianyuh。
 
 ## 5. 局限
 
