@@ -1,4 +1,4 @@
-> **成员 C 加强版草稿**　先读 [题目变化与离线验证](contributions/C.md)。本副本未跑模型，第一版实验结果仅适用于原版。
+> **成员 C 加强版**　[真实试跑报告](docs/C-pilot.md) · [题目变化与离线验证](contributions/C.md)。12 道题已完成试跑，正式基线未运行。
 
 # VerifyFlow-50：四人协作 Benchmark 框架
 
