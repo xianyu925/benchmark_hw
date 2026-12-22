@@ -1,110 +1,59 @@
-# 成员 C 交付记录
+# 成员 C · 加强版离线验证记录
 
-方丁龙 · 241880393 · vincent123421
+方丁龙 · 241880393 · vincent123421 · 2026-12-22
 
-2026-12-22 在本地分支 `work/member-c` 完成。使用 Codex 辅助出题、实现、运行与整理证据。实验对象为 DeepSeek Harness。未推送远端。
+基于原版 6cbed8f，在独立分支 work/member-c-hard 开发。用 Codex 辅助出题、编程和验证。加强版题目提交为 2f8fa38。全部 12 题均为 draft，未运行付费模型。原版的模型成绩与归档不适用于本版。
 
-## 本次结果
+原版两道 001 扩写自仓库示例，另十道为自行设计。本版保留第一阶段，新增第二阶段。模型须保留原始交付物，并生成 review.json。两个阶段分开计分，全部检查通过才算整题成功。
 
-文档题与规划题各 6 道，均为 ready。每题一次真实试跑、一次独立正式运行，两阶段分别通过 12/12。正式运行共 **166 项检查通过**，单题耗时中位数 **20.76 秒**，共 33 次终端调用。全部正式运行进程退出码 0，无超时，验收器状态均为 ok。单次结果只描述本配置下这 12 个固定输入，无法估计重复运行的波动。
+## 题目变化
 
-| 题号 | 题名 | 正式检查 | 秒 | 调用 | 事件 |
-|---|---|---:|---:|---:|---:|
-| [documents-001](../tasks/documents/documents-001/PROMPT.md) | 复核跨版本设备借用及特批撤销 | 26/26 | 22.466 | 2 | 18 |
-| [documents-002](../tasks/documents/documents-002/PROMPT.md) | 合并多轮评审纪要中的未结行动项 | 14/14 | 20.124 | 2 | 18 |
-| [documents-003](../tasks/documents/documents-003/PROMPT.md) | 核算外勤票据与每日剩余额度 | 22/22 | 18.876 | 2 | 18 |
-| [documents-004](../tasks/documents/documents-004/PROMPT.md) | 编制档案到期和冻结处置清单 | 16/16 | 19.35 | 2 | 18 |
-| [documents-005](../tasks/documents/documents-005/PROMPT.md) | 按采购补遗复核分包报价 | 14/14 | 19.921 | 3 | 20 |
-| [documents-006](../tasks/documents/documents-006/PROMPT.md) | 复算服务台首次响应时效 | 23/23 | 24.827 | 3 | 20 |
-| [planning-001](../tasks/planning/planning-001/PROMPT.md) | 安排双设备实验、清洗与复核 | 6/6 | 21.279 | 2 | 18 |
-| [planning-002](../tasks/planning/planning-002/PROMPT.md) | 规划单车取送与限时返站 | 7/7 | 16.829 | 2 | 18 |
-| [planning-003](../tasks/planning/planning-003/PROMPT.md) | 安排跨日值守与技能覆盖 | 7/7 | 28.452 | 4 | 28 |
-| [planning-004](../tasks/planning/planning-004/PROMPT.md) | 按冷链与隔离条件分箱发货 | 13/13 | 20.233 | 2 | 18 |
-| [planning-005](../tasks/planning/planning-005/PROMPT.md) | 制定分批上线与回滚预留计划 | 9/9 | 22.713 | 3 | 23 |
-| [planning-006](../tasks/planning/planning-006/PROMPT.md) | 安排展馆备货与跨日补货 | 9/9 | 30.054 | 6 | 39 |
-
-## 工作与修订
-
-- `fd6ecb1` 冻结 12 道题、独立验收器、测试用例与 Docker 隔离配置。文档 001 从仅有新规的 4 条记录扩展至 12 条，新增旧规、生效日、撤销和不追溯。规划 001 从 4 项扩展到 8 项，引入房间关闭、双设备维护、独立时窗和多段依赖。其余题均新建。文档题使用独立标注核对固定输入，规划题按约束评定，另验不同可行解。
-- 补货题早期参考运行 `20261222T025828-planning-006-fa395b3f` 因验收器误取 `day+` 触发 KeyError，改为 `day` 后在 `20261222T030056-planning-006-5c07e0e4` 通过。独立样例首次把第 5 日订单提前算入第 6 日，验收器拒绝；按两天提前期重排后通过。早期 14 份参考记录单独保留，提交号为当时的基线，含未提交的开发内容，不计入冻结版本结果。
-- `404b804` 补齐批处理、归档与逐项复核工具。用干净本地克隆复跑结构检查、C 组测试和 36 次离线验证，全部符合预期。12 份参考解、12 份独立正确解通过，12 份反例正常拒绝。测试还覆盖缺项、重复、类型错误、输入破坏等场景。
-- 全量回归 162 项通过。`bench validate` 通过。全组 `validate --submission` 返回 1，当前分支有 29/50 题，data、database、browser、api 各只有一道 demo。当前交付只覆盖 C 的职责。
-
-## 三次可追溯的命令失败与恢复
-
-以下均发生在同一次运行内，三次命令退出码为 1，后续调用完成修正。其余命令返回 0。可按下表运行编号查看 `evidence/<run_id>/trace/dsh.raw.jsonl` 的 tool_call 与 tool_result。
-
-1. **planning-004 试跑**。装箱结果已写入，首次自检用 `for i,r in p` 解包字典键，引发 KeyError。下一次改为逐行取 item 和 box，复核重量、体积和费用后通过。
-2. **planning-003 正式**。第一次搜索后读取尚未生成的 roster.json 失败。后续枚举得到 5 个可行排班，再写文件并验证。六名成员分别值守 3、3、2、2、2、2 班。
-3. **planning-006 正式**。跨命令读取 /tmp/solve.py 失败，因每次命令使用全新容器。改用持久工作区后完成验证，最终费用 57，日末库存为 5、4、4、10、7、3、4。该过程受临时目录不持久影响，复现实验应保持相同运行边界。
-
-## 配置与统计范围
-
-- 主机 Windows-11-10.0.26100-SP0，Python 3.13.3，Node v24.22.3，dsh 0.3.0-rc.1。DeepSeek 官方 API，`deepseek-flash`，仓库配置登记版本 `DeepSeek-V4.1-Flash-1017`，原始事件未独立确认服务端快照。high 推理，单题 600 秒，temperature 和 seed 沿用默认。禁用委派。
-- 从共享配置派生 [隔离配置](../experiments/dsh-flash-isolated.json)，保留模型、预算、推理强度，替换原生文件与终端为仅挂载本题工作区的离线 Alpine shell。每次工具调用一个容器，限 50 秒，仅 /work 持久。隔离检查覆盖相邻文件、密钥、Docker 套接字、网络接口及工作区读写。没有改动既有共享配置和框架指纹。
-- 隔离配置哈希为 `cbfbb69f2fb7d3acb8855f16bfbbe8e8dd29eccaa6e37b3aeceea3d47eacb7d0`。工具接口及配置哈希与 A 的历史结果不同，**不得直接合并为 50 题统一基线**。组内须统一运行边界后再汇总。不为单次实验挑选最佳结果。
-- 包内 [逐项明细](../results/member-c.csv) 含能力标签、检查数、耗时、调用、事件数、退出码、超时、验收和配置哈希。共 60 条冻结记录和 14 条早期开发归档；Git 默认忽略结果目录，请随压缩包交接。
-
-## 运行索引
-
-| 题号 | 试跑 | 正式 |
+| 题号 | 第二阶段 | 新增判断 |
 |---|---|---|
-| documents-001 | [20261222T030341-documents-001-e9e76b55](../evidence/20261222T030341-documents-001-e9e76b55/trace/dsh.raw.jsonl) | [20261222T030739-documents-001-daacabb8](../evidence/20261222T030739-documents-001-daacabb8/trace/dsh.raw.jsonl) |
-| documents-002 | [20261222T030514-documents-002-bd526970](../evidence/20261222T030514-documents-002-bd526970/trace/dsh.raw.jsonl) | [20261222T030739-documents-002-bf31c18a](../evidence/20261222T030739-documents-002-bf31c18a/trace/dsh.raw.jsonl) |
-| documents-003 | [20261222T030514-documents-003-87372152](../evidence/20261222T030514-documents-003-87372152/trace/dsh.raw.jsonl) | [20261222T030739-documents-003-8e32c5fc](../evidence/20261222T030739-documents-003-8e32c5fc/trace/dsh.raw.jsonl) |
-| documents-004 | [20261222T030514-documents-004-5c98fbc4](../evidence/20261222T030514-documents-004-5c98fbc4/trace/dsh.raw.jsonl) | [20261222T030739-documents-004-966440f2](../evidence/20261222T030739-documents-004-966440f2/trace/dsh.raw.jsonl) |
-| documents-005 | [20261222T030514-documents-005-8bc5c380](../evidence/20261222T030514-documents-005-8bc5c380/trace/dsh.raw.jsonl) | [20261222T030739-documents-005-dc3b8431](../evidence/20261222T030739-documents-005-dc3b8431/trace/dsh.raw.jsonl) |
-| documents-006 | [20261222T030515-documents-006-45860ebc](../evidence/20261222T030515-documents-006-45860ebc/trace/dsh.raw.jsonl) | [20261222T030759-documents-006-8385aac3](../evidence/20261222T030759-documents-006-8385aac3/trace/dsh.raw.jsonl) |
-| planning-001 | [20261222T030533-planning-001-3722111e](../evidence/20261222T030533-planning-001-3722111e/trace/dsh.raw.jsonl) | [20261222T030800-planning-001-2a6fbfc0](../evidence/20261222T030800-planning-001-2a6fbfc0/trace/dsh.raw.jsonl) |
-| planning-002 | [20261222T030534-planning-002-1029fbef](../evidence/20261222T030534-planning-002-1029fbef/trace/dsh.raw.jsonl) | [20261222T030800-planning-002-81b4f00d](../evidence/20261222T030800-planning-002-81b4f00d/trace/dsh.raw.jsonl) |
-| planning-003 | [20261222T030534-planning-003-eeaec941](../evidence/20261222T030534-planning-003-eeaec941/trace/dsh.raw.jsonl) | [20261222T030801-planning-003-c9d65059](../evidence/20261222T030801-planning-003-c9d65059/trace/dsh.raw.jsonl) |
-| planning-004 | [20261222T030535-planning-004-e86932e2](../evidence/20261222T030535-planning-004-e86932e2/trace/dsh.raw.jsonl) | [20261222T030803-planning-004-e7c21968](../evidence/20261222T030803-planning-004-e7c21968/trace/dsh.raw.jsonl) |
-| planning-005 | [20261222T030536-planning-005-3c458623](../evidence/20261222T030536-planning-005-3c458623/trace/dsh.raw.jsonl) | [20261222T030818-planning-005-b8044f16](../evidence/20261222T030818-planning-005-b8044f16/trace/dsh.raw.jsonl) |
-| planning-006 | [20261222T030547-planning-006-6fe1f2c8](../evidence/20261222T030547-planning-006-6fe1f2c8/trace/dsh.raw.jsonl) | [20261222T030822-planning-006-2daeb350](../evidence/20261222T030822-planning-006-2daeb350/trace/dsh.raw.jsonl) |
+| [documents-001](../tasks/documents/documents-001/PROMPT.md) | 追溯授权修订与占用冲突 | 按更正后的日期重审并识别占用冲突，制度不符与设备占用分开判定 |
+| [documents-002](../tasks/documents/documents-002/PROMPT.md) | 撤销历史决议并反查字段来源 | 按逆向撤销链筛选通知，再正向重放事件，逐字段追溯来源 |
+| [documents-003](../tasks/documents/documents-003/PROMPT.md) | 重放冲销并追缴跨人重复报销 | 按最终票据快照重新核销，计算跨人退款与追缴差额 |
+| [documents-004](../tasks/documents/documents-004/PROMPT.md) | 推算跨项目关联档案最早销毁日 | 传播跨项目依赖，遇到重叠冻结继续顺延 |
+| [documents-005](../tasks/documents/documents-005/PROMPT.md) | 在供应商限额和联采折扣下重新定标 | 同时考虑七个标包、供应商配额、冲突与组合优惠，按四级目标定标 |
+| [documents-006](../tasks/documents/documents-006/PROMPT.md) | 重建升级后服务时钟与超时窗口 | 在优先级变化、日历、中断与重叠暂停下找出首次超限分钟 |
+| [planning-001](../tasks/planning/planning-001/PROMPT.md) | 优化四人实验的完工时间和场地费 | 12 项任务，先最早完工，再最低场地费 |
+| [planning-002](../tasks/planning/planning-002/PROMPT.md) | 优化十二站取送与载货里程 | 12 站取送，先最早返站，再最低载货里程 |
+| [planning-003](../tasks/planning/planning-003/PROMPT.md) | 平衡夜班人数与组长负担 | 10 班排班，先降低个人夜班峰值，再平衡组长次数 |
+| [planning-004](../tasks/planning/planning-004/PROMPT.md) | 优化冷链装箱费用和冷箱占用 | 13 件货物与 6 个箱，先降低运费，再减少冷箱浪费 |
+| [planning-005](../tasks/planning/planning-005/PROMPT.md) | 优化多批次上线峰值与累计等待 | 16 个组件分 6 波上线，先降低容量峰值，再缩短加权等待 |
+| [planning-006](../tasks/planning/planning-006/PROMPT.md) | 优化四周补货现金流与仓储压力 | 从 7 天扩至 28 天，先最低订货费用，再最低累计库存 |
 
-| 题号 | 参考解 | 独立解 | 反例 |
-|---|---|---|---|
-| documents-001 | [20261222T030835-documents-001-435e92ff](../evidence/20261222T030835-documents-001-435e92ff/result.json) | [20261222T030836-documents-001-0f25e5a1](../evidence/20261222T030836-documents-001-0f25e5a1/result.json) | [20261222T030837-documents-001-ef6c19fb](../evidence/20261222T030837-documents-001-ef6c19fb/result.json) |
-| documents-002 | [20261222T030837-documents-002-3e0dcb20](../evidence/20261222T030837-documents-002-3e0dcb20/result.json) | [20261222T030838-documents-002-7648679b](../evidence/20261222T030838-documents-002-7648679b/result.json) | [20261222T030838-documents-002-5b1358a7](../evidence/20261222T030838-documents-002-5b1358a7/result.json) |
-| documents-003 | [20261222T030838-documents-003-f779a806](../evidence/20261222T030838-documents-003-f779a806/result.json) | [20261222T030839-documents-003-cdea7889](../evidence/20261222T030839-documents-003-cdea7889/result.json) | [20261222T030840-documents-003-140b75b8](../evidence/20261222T030840-documents-003-140b75b8/result.json) |
-| documents-004 | [20261222T030840-documents-004-b8362e23](../evidence/20261222T030840-documents-004-b8362e23/result.json) | [20261222T030841-documents-004-ec5c4e2a](../evidence/20261222T030841-documents-004-ec5c4e2a/result.json) | [20261222T030841-documents-004-c6b58ae8](../evidence/20261222T030841-documents-004-c6b58ae8/result.json) |
-| documents-005 | [20261222T030842-documents-005-5acf6514](../evidence/20261222T030842-documents-005-5acf6514/result.json) | [20261222T030842-documents-005-3bc6281f](../evidence/20261222T030842-documents-005-3bc6281f/result.json) | [20261222T030843-documents-005-1e9d46c2](../evidence/20261222T030843-documents-005-1e9d46c2/result.json) |
-| documents-006 | [20261222T030843-documents-006-9d20a439](../evidence/20261222T030843-documents-006-9d20a439/result.json) | [20261222T030844-documents-006-699b894f](../evidence/20261222T030844-documents-006-699b894f/result.json) | [20261222T030844-documents-006-5e132a0d](../evidence/20261222T030844-documents-006-5e132a0d/result.json) |
-| planning-001 | [20261222T030845-planning-001-75bf0451](../evidence/20261222T030845-planning-001-75bf0451/result.json) | [20261222T030846-planning-001-adc4fdb6](../evidence/20261222T030846-planning-001-adc4fdb6/result.json) | [20261222T030846-planning-001-ac9e9cab](../evidence/20261222T030846-planning-001-ac9e9cab/result.json) |
-| planning-002 | [20261222T030846-planning-002-994395a7](../evidence/20261222T030846-planning-002-994395a7/result.json) | [20261222T030847-planning-002-abbd70be](../evidence/20261222T030847-planning-002-abbd70be/result.json) | [20261222T030847-planning-002-544809ab](../evidence/20261222T030847-planning-002-544809ab/result.json) |
-| planning-003 | [20261222T030848-planning-003-1a0e6a67](../evidence/20261222T030848-planning-003-1a0e6a67/result.json) | [20261222T030848-planning-003-a36f7eac](../evidence/20261222T030848-planning-003-a36f7eac/result.json) | [20261222T030849-planning-003-400bb879](../evidence/20261222T030849-planning-003-400bb879/result.json) |
-| planning-004 | [20261222T030849-planning-004-15c0c0c5](../evidence/20261222T030849-planning-004-15c0c0c5/result.json) | [20261222T030850-planning-004-83fa9ff9](../evidence/20261222T030850-planning-004-83fa9ff9/result.json) | [20261222T030850-planning-004-b1726d94](../evidence/20261222T030850-planning-004-b1726d94/result.json) |
-| planning-005 | [20261222T030851-planning-005-65c42a6f](../evidence/20261222T030851-planning-005-65c42a6f/result.json) | [20261222T030852-planning-005-a00d0692](../evidence/20261222T030852-planning-005-a00d0692/result.json) | [20261222T030852-planning-005-edfdc38d](../evidence/20261222T030852-planning-005-edfdc38d/result.json) |
-| planning-006 | [20261222T030852-planning-006-d2eb4c80](../evidence/20261222T030852-planning-006-d2eb4c80/result.json) | [20261222T030853-planning-006-189e0bc3](../evidence/20261222T030853-planning-006-189e0bc3/result.json) | [20261222T030853-planning-006-6151d98c](../evidence/20261222T030853-planning-006-6151d98c/result.json) |
+## 规划题核对结果
 
-## 复现
+验收器重算候选方案的可行性和指标。对于这组固定输入，最优值与计数存于验收器。独立核算脚本不调用参考解，使用另一种搜索顺序或状态表示验证常量。文档题按固定材料逐项标注，修改输入后须同步复核答案。
 
-在仓库根目录执行。查验随包证据只需 Python 3.11 以上，不需要密钥。下面命令按 Windows Python 启动器编写。运行报告脚本会重建统计表。
+| 题号 | 可行数 | 两级最优值 | 并列最优数 | 独立核对方法 |
+|---|---:|---|---:|---|
+| planning-001 | 4,608 | [14, 52] | 24 | 按可选时间与房间数排序并逐步排除冲突 |
+| planning-002 | 18 | [50, 96] | 1 | 逐站扩展已取、待送状态 |
+| planning-003 | 26 | [3, 34] | 20 | 倒排无序搭档，再展开组长角色 |
+| planning-004 | 13,052 | [24, 12] | 2 | 枚举各箱可容纳的货品集合，按位掩码划分 |
+| planning-005 | 43 | [10, 133] | 11 | 逐批选择满足前置条件的组件子集 |
+| planning-006 | 1,082,248,262,086 | [255, 166] | 1 | 以到货日为索引，按库存合并等价前缀 |
 
-```powershell
+## 离线证据
+
+12 份参考解与 12 份正确样例通过，12 份仅第二阶段出错的反例均正常判错。所有规划题的正确样例由独立核算程序生成。文档题第二阶段的正确样例来自人工规则标注表，与验收器共用标注，另由参考程序从输入计算核对。装箱题单独测试两种并列最优解均通过、可行但次优的方案失败。
+
+初测发现 documents-006 的 T4 标注未正确扣除中断时间。复核为 15 分钟普通优先级加上 115 分钟双倍扣点，合计 245 点，已更正并重测。早期实验排程的维护窗口导致无可行排程，已调整后再次穷举。
+
+结构校验通过，C 专项测试 3 项和框架示例测试 19 项均通过。未重跑其他成员的专项测试。压缩包附 [36 条归档索引](../results/c-offline/index.json)、[运行明细](../results/hard/records.csv) 和离线日志。本版未运行模型，实际难度和通过率待测。
+
+## 本地复核
+
+在仓库根目录执行以下命令，Python 3.11 以上即可，无需密钥。
+
+~~~powershell
 py -3.13 -B -m bench validate
-py -3.13 -B -m unittest discover -s tests -v
+py -3.13 -B -m unittest discover -s tests -p test_member_c.py -v
+py -3.13 -B -m unittest discover -s tests -p test_demo.py -v
+py -3.13 -B tools/verify_c_counts.py
 py -3.13 -B tools/verify_evidence.py
-py -3.13 -B tools/report_member_c.py
-```
+~~~
 
-在干净克隆重新生成参考、独立解和反例，执行 `py -3.13 -B tools/check_member_c.py`。该命令更新 results/c-offline/index.json，查验原包时无需执行。
-
-真实实验使用本机 Docker Desktop 的 Linux 容器。先按 README 安装项目内依赖，在未跟踪的 .env 填写本机密钥。以下预检不调用模型。镜像固定为 AMD64 的 Python 3.13.18 Alpine，镜像清单与配置 ID 分别用于拉取和本地执行。本次通过 Docker Hub 镜像清单下载并校验各层后导入。
-
-```powershell
-powershell -ExecutionPolicy Bypass -File tools/setup-dsh.ps1
-docker pull --platform linux/amd64 python@sha256:8f4d8ec8d5b2dfa4e337d6d8daf296a1f71203635ba2a1986873e3f617ec8391
-.runtime/node/node_modules/node/bin/node.exe tools/dsh/isolation/check.mjs
-py -3.13 examples/dsh_adapter.py --config experiments/dsh-flash.json --preflight
-```
-
-以下命令涉及 API 费用，仅在新克隆按需复现。本次先单独试跑 documents-001，再由批处理跳过已运行题目。批处理会对照 runs 和 evidence，不自动重试已有记录。最后的汇总会调用 bench report 的两种模式和 audit_dsh_runs。
-
-```powershell
-py -3.13 -B -m bench run-agent documents-001 --config experiments/dsh-flash-isolated.json --pilot
-py -3.13 -B -u tools/run_member_c.py pilot --workers 5
-py -3.13 -B -u tools/run_member_c.py baseline --workers 5
-py -3.13 -B tools/report_member_c.py
-py -3.13 -B tools/verify_evidence.py
-```
+重新生成离线记录可执行 py -3.13 -B tools/check_member_c.py。该命令会更新离线索引。原版模型结果不可沿用，正式冻结和评测前须与组员确认统一配置。
