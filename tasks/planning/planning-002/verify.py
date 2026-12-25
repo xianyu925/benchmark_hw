@@ -166,7 +166,7 @@ def through_three(workspace, task_dir):
     return checks
 
 
-def evaluate(workspace, task_dir):
+def through_four(workspace, task_dir):
     checks = through_three(workspace, task_dir)
     path = workspace / "joint_result.json"
     try:
@@ -197,4 +197,30 @@ def evaluate(workspace, task_dir):
             checks.append(
                 check("joint." + key + "." + str(i), ok, "联合调度 " + key + " 第 " + str(i + 1) + " 项")
             )
+    return checks
+
+
+def evaluate(workspace, task_dir):
+    checks = through_four(workspace, task_dir)
+    path = workspace / "ring_result.json"
+    try:
+        value = output_json(path) if path.is_file() and not path.is_symlink() else None
+    except RecursionError:
+        value = None
+    good = type(value) is dict and set(value) == {"sizes", "orbits"}
+    checks.append(check("ring.format", good, "周期方案的对象与字段"))
+    if not good:
+        return checks
+    expected = output_json(task_dir / "reference/ring_expected.json")
+
+    def line(a, b):
+        return a == b and type(a) is list and all(type(x) is int for x in a)
+
+    checks.append(check("ring.sizes", line(value["sizes"], expected["sizes"]), "类别容量"))
+    rows = value["orbits"]
+    truth = expected["orbits"]
+    valid = (
+        type(rows) is list and len(rows) == len(truth) and all(line(a, b) for a, b in zip(rows, truth))
+    )
+    checks.append(check("ring.orbits", valid, "最短周期、切换次数与反射对称性联合分布"))
     return checks
