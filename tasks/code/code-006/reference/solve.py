@@ -1,16 +1,12 @@
-"""Reference repair for code-006: validate, deduplicate, sort, and replay events."""
+"""Reference repair for code-006: replay a hold/capture/release/reversal state machine."""
 import sys
 from pathlib import Path
 
-MODELS = r'''SUPPORTED_TYPES = ("credit", "debit", "reversal")
+MODELS = r'''SUPPORTED_TYPES = ("credit", "debit", "hold", "capture", "release", "reversal")
 
 
 def nonempty_string(value):
     return isinstance(value, str) and value != ""
-
-
-def plain_integer(value):
-    return type(value) is int
 
 
 def positive_integer(value):
@@ -39,12 +35,24 @@ def _validate_event(event):
     kind = event["type"]
     if not isinstance(kind, str) or kind not in SUPPORTED_TYPES:
         raise LedgerError("unsupported event type")
-    if kind in ("credit", "debit"):
+    if kind in ("credit", "debit", "hold", "capture"):
         if "amount" not in event or not positive_integer(event["amount"]):
-            raise LedgerError("credit/debit amount must be a positive integer")
-    else:
-        if "reverses" not in event or not nonempty_string(event["reverses"]):
-            raise LedgerError("reversal must name a nonempty target event_id")
+            raise LedgerError(kind + " amount must be a positive integer")
+    if kind in ("reversal", "capture", "release"):
+        field = "reverses" if kind == "reversal" else "target"
+        if field not in event or not nonempty_string(event[field]):
+            raise LedgerError(kind + " must name a nonempty " + field)
+
+
+def _referenced_hold(event, by_id, holds, kind):
+    target = by_id.get(event["target"])
+    if target is None:
+        raise LedgerError(kind + " target is not an event of this account")
+    if target["type"] != "hold":
+        raise LedgerError(kind + " target is not a hold")
+    if target["seq"] >= event["seq"]:
+        raise LedgerError(kind + " target must be an earlier hold")
+    return holds[target["event_id"]]
 
 
 def rebuild(events):
@@ -64,39 +72,69 @@ def rebuild(events):
     for event in unique.values():
         grouped.setdefault(event["account"], []).append(event)
 
-    balances = {}
+    result = {}
     for account, account_events in grouped.items():
         ordered = sorted(account_events, key=lambda item: item["seq"])
         if [item["seq"] for item in ordered] != list(range(1, len(ordered) + 1)):
             raise LedgerError("account sequence must be exactly 1..n")
         by_id = {item["event_id"]: item for item in ordered}
-        already_reversed = set()
-        balance = 0
+        holds = {}
+        reversed_ids = set()
+        available = 0
+        held = 0
         for event in ordered:
             kind = event["type"]
             if kind == "credit":
-                balance += event["amount"]
+                available += event["amount"]
             elif kind == "debit":
-                balance -= event["amount"]
+                if available < event["amount"]:
+                    raise LedgerError("debit exceeds available funds")
+                available -= event["amount"]
+            elif kind == "hold":
+                if available < event["amount"]:
+                    raise LedgerError("hold exceeds available funds")
+                available -= event["amount"]
+                held += event["amount"]
+                holds[event["event_id"]] = {"remaining": event["amount"], "released": False}
+            elif kind == "capture":
+                frozen = _referenced_hold(event, by_id, holds, "capture")
+                if frozen["released"]:
+                    raise LedgerError("cannot capture a released hold")
+                if event["amount"] > frozen["remaining"]:
+                    raise LedgerError("capture exceeds the hold's remaining amount")
+                frozen["remaining"] -= event["amount"]
+                held -= event["amount"]
+            elif kind == "release":
+                frozen = _referenced_hold(event, by_id, holds, "release")
+                if frozen["released"]:
+                    raise LedgerError("a hold may be released only once")
+                if frozen["remaining"] <= 0:
+                    raise LedgerError("a fully captured hold has nothing to release")
+                available += frozen["remaining"]
+                held -= frozen["remaining"]
+                frozen["remaining"] = 0
+                frozen["released"] = True
             else:
                 target = by_id.get(event["reverses"])
                 if target is None:
-                    raise LedgerError("reversal target is not in this account")
+                    raise LedgerError("reversal target is not an event of this account")
                 if target["type"] not in ("credit", "debit"):
-                    raise LedgerError("a reversal cannot itself be reversed")
+                    raise LedgerError("only a credit or debit can be reversed")
                 if target["seq"] >= event["seq"]:
-                    raise LedgerError("a reversal must come after its original event")
-                if target["event_id"] in already_reversed:
+                    raise LedgerError("a reversal must follow its original event")
+                if target["event_id"] in reversed_ids:
                     raise LedgerError("an original event may be reversed only once")
-                already_reversed.add(target["event_id"])
+                reversed_ids.add(target["event_id"])
                 if target["type"] == "credit":
-                    balance -= target["amount"]
+                    if available < target["amount"]:
+                        raise LedgerError("reversal would overdraw available funds")
+                    available -= target["amount"]
                 else:
-                    balance += target["amount"]
-            if balance < 0:
-                raise LedgerError("balance would become negative")
-        balances[account] = balance
-    return balances
+                    available += target["amount"]
+            if available < 0 or held < 0:
+                raise LedgerError("available and held must stay non-negative")
+        result[account] = {"available": available, "held": held}
+    return result
 '''
 
 

@@ -1,4 +1,4 @@
-"""Trusted verifier for the out-of-order event ledger and reversal semantics."""
+"""Trusted verifier for the hold/capture/release/reversal event ledger state machine."""
 import copy
 import json
 import random
@@ -34,6 +34,21 @@ def canon(value):
         return None
 
 
+def state_value(value):
+    if not isinstance(value, dict):
+        return None, type(value).__name__
+    clean = {}
+    for account, state in value.items():
+        if not isinstance(account, str):
+            return None, "a non-string account key"
+        if not isinstance(state, dict) or set(state) != {"available", "held"}:
+            return None, "an account state without exactly available and held"
+        if type(state["available"]) is not int or type(state["held"]) is not int:
+            return None, "available or held is not a plain int"
+        clean[account] = {"available": state["available"], "held": state["held"]}
+    return clean, None
+
+
 sys.path.insert(0, workspace)
 try:
     import ledger
@@ -60,16 +75,21 @@ for case in json.loads(Path(cases_path).read_text(encoding="utf-8")):
         record["error"] = type(exc).__name__
         record["is_ledger_error"] = bool(error_type_ok and isinstance(exc, error_type))
     else:
-        if isinstance(value, dict) and all(
-                isinstance(key, str) and type(item) is int for key, item in value.items()):
-            record["status"] = "dict"
-            record["value"] = {key: item for key, item in value.items()}
+        try:
+            clean, problem = state_value(value)
+        except BaseException as exc:
+            clean, problem = None, "returned value raised " + type(exc).__name__
+        if problem is None:
+            record["status"] = "state"
+            record["value"] = clean
         else:
             record["status"] = "bad_type"
-            record["type_name"] = type(value).__name__
+            record["type_name"] = problem
     record["mutated"] = before != canon(events)
     emit(record)
 '''
+
+KINDS = ("credit", "debit", "hold", "capture", "release", "reversal")
 
 
 def _ev(event_id, account, seq, kind, **extra):
@@ -79,33 +99,40 @@ def _ev(event_id, account, seq, kind, **extra):
 
 
 def _oracle(events):
-    """Independent specification oracle. Returns (is_valid, balances_or_reason)."""
+    """Independent specification oracle. Returns (is_valid, states_or_reason)."""
     if not isinstance(events, list):
         return False, "events must be a list"
     unique = {}
     for event in events:
         if not isinstance(event, dict):
             return False, "an event is not a dict"
-        event_id = event.get("event_id")
-        account = event.get("account")
-        seq = event.get("seq")
-        kind = event.get("type")
+        for key in ("event_id", "account", "seq", "type"):
+            if key not in event:
+                return False, "missing event field " + key
+        event_id = event["event_id"]
+        account = event["account"]
+        seq = event["seq"]
+        kind = event["type"]
         if not (isinstance(event_id, str) and event_id != ""):
             return False, "event_id is not a nonempty string"
         if not (isinstance(account, str) and account != ""):
             return False, "account is not a nonempty string"
         if not (type(seq) is int and seq > 0):
             return False, "seq is not a positive integer"
-        if not (isinstance(kind, str) and kind in ("credit", "debit", "reversal")):
+        if not (isinstance(kind, str) and kind in KINDS):
             return False, "unsupported type"
-        if kind in ("credit", "debit"):
+        if kind in ("credit", "debit", "hold", "capture"):
             amount = event.get("amount")
             if not (type(amount) is int and amount > 0):
                 return False, "amount is not a positive integer"
-        else:
-            reverses = event.get("reverses")
-            if not (isinstance(reverses, str) and reverses != ""):
+        if kind == "reversal":
+            reference = event.get("reverses")
+            if not (isinstance(reference, str) and reference != ""):
                 return False, "reverses is not a nonempty string"
+        if kind in ("capture", "release"):
+            reference = event.get("target")
+            if not (isinstance(reference, str) and reference != ""):
+                return False, "target is not a nonempty string"
         if event_id in unique:
             if unique[event_id] != event:
                 return False, "conflicting duplicate event_id"
@@ -115,39 +142,77 @@ def _oracle(events):
     grouped = {}
     for event in unique.values():
         grouped.setdefault(event["account"], []).append(event)
-    balances = {}
+
+    final = {}
     for account, account_events in grouped.items():
         ordered = sorted(account_events, key=lambda item: item["seq"])
         if [item["seq"] for item in ordered] != list(range(1, len(ordered) + 1)):
             return False, "seq values are not exactly 1..n"
         by_id = {item["event_id"]: item for item in ordered}
+        available = 0
+        held = 0
+        holds = {}
         reversed_ids = set()
-        balance = 0
         for event in ordered:
             kind = event["type"]
             if kind == "credit":
-                balance += event["amount"]
+                available += event["amount"]
             elif kind == "debit":
-                balance -= event["amount"]
-            else:
+                if available < event["amount"]:
+                    return False, "debit exceeds available funds"
+                available -= event["amount"]
+            elif kind == "hold":
+                if available < event["amount"]:
+                    return False, "hold exceeds available funds"
+                available -= event["amount"]
+                held += event["amount"]
+                holds[event["event_id"]] = {"remaining": event["amount"], "released": False}
+            elif kind in ("capture", "release"):
+                target = by_id.get(event["target"])
+                if target is None:
+                    return False, kind + " target is not in this account"
+                if target["type"] != "hold":
+                    return False, kind + " target is not a hold"
+                if target["seq"] >= event["seq"]:
+                    return False, kind + " target must be an earlier event"
+                frozen = holds[target["event_id"]]
+                if kind == "capture":
+                    if frozen["released"]:
+                        return False, "cannot capture a released hold"
+                    if event["amount"] > frozen["remaining"]:
+                        return False, "capture exceeds the hold's remaining amount"
+                    frozen["remaining"] -= event["amount"]
+                    held -= event["amount"]
+                else:
+                    if frozen["released"]:
+                        return False, "hold was already released"
+                    if frozen["remaining"] <= 0:
+                        return False, "hold has nothing left to release"
+                    available += frozen["remaining"]
+                    held -= frozen["remaining"]
+                    frozen["remaining"] = 0
+                    frozen["released"] = True
+            else:  # reversal
                 target = by_id.get(event["reverses"])
                 if target is None:
-                    return False, "unknown reversal target in this account"
+                    return False, "reversal target is not in this account"
                 if target["type"] not in ("credit", "debit"):
-                    return False, "cannot reverse a reversal"
+                    return False, "only a credit or debit can be reversed"
                 if target["seq"] >= event["seq"]:
-                    return False, "reversal does not follow its original"
+                    return False, "reversal must follow its original"
                 if target["event_id"] in reversed_ids:
-                    return False, "original event reversed more than once"
+                    return False, "an original event may be reversed only once"
                 reversed_ids.add(target["event_id"])
                 if target["type"] == "credit":
-                    balance -= target["amount"]
+                    if available < target["amount"]:
+                        return False, "reversal would overdraw available funds"
+                    available -= target["amount"]
                 else:
-                    balance += target["amount"]
-            if balance < 0:
-                return False, "balance became negative"
-        balances[account] = balance
-    return True, balances
+                    available += target["amount"]
+            if available < 0 or held < 0:
+                return False, "available and held must stay non-negative"
+        final[account] = {"available": available, "held": held}
+    return True, final
 
 
 def _valid_cases():
@@ -173,7 +238,7 @@ def _valid_cases():
         "type": "credit", "seq": 1, "event_id": "k1",
     }
     original_credit = _ev("k1", "acct", 1, "credit", amount=7, memo="x")
-    return [
+    cases = [
         {"id": "empty_events", "events": []},
         {"id": "out_of_order_two_accounts", "events": shuffled},
         {
@@ -229,6 +294,115 @@ def _valid_cases():
         },
     ]
 
+    duplicate_hold = _ev("dn2", "acct", 2, "hold", amount=10, memo="rent")
+    duplicate_capture = _ev("dn3", "acct", 3, "capture", amount=4, target="dn2")
+    cases.extend([
+        {
+            "id": "hold_full_capture",
+            "events": [
+                _ev("hf3", "acct", 3, "capture", amount=20, target="hf2"),
+                _ev("hf1", "acct", 1, "credit", amount=20),
+                _ev("hf2", "acct", 2, "hold", amount=20),
+            ],
+        },
+        {
+            "id": "hold_partial_captures_exhausted",
+            "events": [
+                _ev("hc4", "acct", 4, "capture", amount=8, target="hc2"),
+                _ev("hc1", "acct", 1, "credit", amount=30),
+                _ev("hc3", "acct", 3, "capture", amount=4, target="hc2"),
+                _ev("hc2", "acct", 2, "hold", amount=12),
+            ],
+        },
+        {
+            "id": "hold_partial_capture_then_release",
+            "events": [
+                _ev("hr1", "acct", 1, "credit", amount=30),
+                _ev("hr4", "acct", 4, "release", target="hr2"),
+                _ev("hr2", "acct", 2, "hold", amount=20),
+                _ev("hr3", "acct", 3, "capture", amount=6, target="hr2"),
+            ],
+        },
+        {
+            "id": "release_frees_hold_for_other_uses",
+            "events": [
+                _ev("rf1", "acct", 1, "credit", amount=40),
+                _ev("rf2", "acct", 2, "hold", amount=15),
+                _ev("rf3", "acct", 3, "release", target="rf2"),
+                _ev("rf4", "acct", 4, "hold", amount=10),
+                _ev("rf5", "acct", 5, "capture", amount=10, target="rf4"),
+            ],
+        },
+        {
+            "id": "multi_hold_interleaved",
+            "events": [
+                _ev("mh7", "acct", 7, "capture", amount=15, target="mh3"),
+                _ev("mh2", "acct", 2, "hold", amount=40),
+                _ev("mh5", "acct", 5, "capture", amount=10, target="mh3"),
+                _ev("mh9", "acct", 9, "release", target="mh8"),
+                _ev("mh1", "acct", 1, "credit", amount=100),
+                _ev("mh4", "acct", 4, "capture", amount=15, target="mh2"),
+                _ev("mh8", "acct", 8, "hold", amount=60),
+                _ev("mh6", "acct", 6, "release", target="mh2"),
+                _ev("mh3", "acct", 3, "hold", amount=25),
+            ],
+        },
+        {
+            "id": "hold_then_reversal_of_debit",
+            "events": [
+                _ev("hd5", "acct", 5, "release", target="hd2"),
+                _ev("hd3", "acct", 3, "debit", amount=6),
+                _ev("hd1", "acct", 1, "credit", amount=10),
+                _ev("hd4", "acct", 4, "reversal", reverses="hd3"),
+                _ev("hd2", "acct", 2, "hold", amount=4),
+            ],
+        },
+        {
+            "id": "extra_keys_and_references_ignored",
+            "events": [
+                _ev("ex1", "acct", 1, "credit", amount=10, target=17, reverses=[]),
+                _ev("ex2", "acct", 2, "hold", amount=4, target=None, reverses="ghost"),
+                _ev("ex3", "acct", 3, "capture", amount=1, target="ex2", reverses="ghost-2",
+                    memo={"round": [1]}),
+                _ev("ex4", "acct", 4, "release", target="ex2", amount={"bad": "type"}, reverses=5),
+            ],
+        },
+        {
+            "id": "identical_duplicates_with_new_types",
+            "events": [
+                duplicate_capture,
+                _ev("dn4", "acct", 4, "release", target="dn2"),
+                duplicate_hold,
+                _ev("dn1", "acct", 1, "credit", amount=20),
+                copy.deepcopy(duplicate_capture),
+                {
+                    "memo": "rent", "amount": 10, "type": "hold", "seq": 2,
+                    "account": "acct", "event_id": "dn2",
+                },
+            ],
+        },
+        {
+            "id": "cross_account_holds_independent",
+            "events": [
+                _ev("aa1", "alpha", 1, "credit", amount=20),
+                _ev("bb3", "beta", 3, "capture", amount=8, target="bb2"),
+                _ev("aa3", "alpha", 3, "capture", amount=4, target="aa2"),
+                _ev("bb1", "beta", 1, "credit", amount=8),
+                _ev("aa2", "alpha", 2, "hold", amount=10),
+                _ev("bb2", "beta", 2, "hold", amount=8),
+            ],
+        },
+        {
+            "id": "earlier_seq_target_listed_later",
+            "events": [
+                _ev("et3", "acct", 3, "capture", amount=4, target="et2"),
+                _ev("et2", "acct", 2, "hold", amount=10),
+                _ev("et1", "acct", 1, "credit", amount=20),
+            ],
+        },
+    ])
+    return cases
+
 
 def _invalid_cases():
     cases = []
@@ -236,6 +410,7 @@ def _invalid_cases():
     def add(case_id, events):
         cases.append({"id": case_id, "events": events})
 
+    # --- original structure and field regressions -------------------------
     add("events_none", None)
     add("events_string", "not-a-list")
     add("events_dict", {})
@@ -348,6 +523,308 @@ def _invalid_cases():
         _ev("o1", "a", 1, "debit", amount=5),
         _ev("o2", "a", 2, "credit", amount=100),
     ])
+
+    # --- new event types: field validation --------------------------------
+    add("hold_missing_amount", [_ev("e", "a", 1, "hold")])
+    add("hold_amount_bool", [_ev("e", "a", 1, "hold", amount=True)])
+    add("hold_amount_zero", [_ev("e", "a", 1, "hold", amount=0)])
+    add("hold_amount_negative", [_ev("e", "a", 1, "hold", amount=-2)])
+    add("hold_amount_float", [_ev("e", "a", 1, "hold", amount=1.0)])
+    add("hold_amount_string", [_ev("e", "a", 1, "hold", amount="5")])
+    add("hold_amount_none", [_ev("e", "a", 1, "hold", amount=None)])
+    add("capture_missing_amount", [_ev("e", "a", 1, "capture", target="x")])
+    add("capture_missing_target", [_ev("e", "a", 1, "capture", amount=1)])
+    add("capture_amount_bool", [_ev("e", "a", 1, "capture", amount=True, target="x")])
+    add("capture_amount_zero", [_ev("e", "a", 1, "capture", amount=0, target="x")])
+    add("capture_amount_negative", [_ev("e", "a", 1, "capture", amount=-1, target="x")])
+    add("capture_amount_float", [_ev("e", "a", 1, "capture", amount=2.5, target="x")])
+    add("capture_amount_string", [_ev("e", "a", 1, "capture", amount="2", target="x")])
+    add("capture_target_empty", [_ev("e", "a", 1, "capture", amount=1, target="")])
+    add("capture_target_not_string", [_ev("e", "a", 1, "capture", amount=1, target=7)])
+    add("capture_target_none", [_ev("e", "a", 1, "capture", amount=1, target=None)])
+    add("release_missing_target", [_ev("e", "a", 1, "release")])
+    add("release_target_empty", [_ev("e", "a", 1, "release", target="")])
+    add("release_target_not_string", [_ev("e", "a", 1, "release", target=7)])
+    add("release_target_none", [_ev("e", "a", 1, "release", target=None)])
+    add("type_hold_wrong_case", [_ev("e", "a", 1, "Hold", amount=1)])
+    add("type_capture_wrong_case", [_ev("e", "a", 1, "Capture", amount=1, target="x")])
+    add("type_release_wrong_case", [_ev("e", "a", 1, "Release", target="x")])
+    add("type_transfer_unknown", [_ev("e", "a", 1, "transfer", amount=1, target="x")])
+
+    # required references cannot be replaced by the other reference field
+    add("capture_reverses_does_not_replace_target", [
+        _ev("cr1", "a", 1, "credit", amount=10),
+        _ev("cr2", "a", 2, "hold", amount=5),
+        _ev("cr3", "a", 3, "capture", amount=1, reverses="cr2"),
+    ])
+    add("release_amount_does_not_replace_target", [
+        _ev("ra1", "a", 1, "credit", amount=10),
+        _ev("ra2", "a", 2, "hold", amount=5),
+        _ev("ra3", "a", 3, "release", amount=1),
+    ])
+    add("reversal_target_does_not_replace_reverses", [
+        _ev("rt1", "a", 1, "credit", amount=10),
+        _ev("rt2", "a", 2, "reversal", target="rt1"),
+    ])
+    add("hold_target_does_not_replace_amount", [
+        _ev("ht1", "a", 1, "credit", amount=10),
+        _ev("ht2", "a", 2, "hold", target="ht1"),
+    ])
+
+    # --- hold/debit available rules ---------------------------------------
+    add("hold_exceeds_available", [
+        _ev("hx1", "a", 1, "credit", amount=5),
+        _ev("hx2", "a", 2, "hold", amount=6),
+    ])
+    add("hold_without_funds", [_ev("hx1", "a", 1, "hold", amount=1)])
+    add("second_hold_exceeds_available", [
+        _ev("hs1", "a", 1, "credit", amount=10),
+        _ev("hs2", "a", 2, "hold", amount=8),
+        _ev("hs3", "a", 3, "hold", amount=3),
+    ])
+    add("third_hold_after_release_exceeds_available", [
+        _ev("hb1", "a", 1, "credit", amount=10),
+        _ev("hb2", "a", 2, "hold", amount=6),
+        _ev("hb3", "a", 3, "capture", amount=2, target="hb2"),
+        _ev("hb4", "a", 4, "hold", amount=7),
+    ])
+    add("debit_blocked_by_held", [
+        _ev("db1", "a", 1, "credit", amount=10),
+        _ev("db2", "a", 2, "hold", amount=8),
+        _ev("db3", "a", 3, "debit", amount=5),
+    ])
+    add("debit_after_hold_exceeds_available", [
+        _ev("dd1", "a", 1, "credit", amount=10),
+        _ev("dd2", "a", 2, "hold", amount=6),
+        _ev("dd3", "a", 3, "debit", amount=5),
+    ])
+    add("debit_then_hold_exceeds_available", [
+        _ev("dh1", "a", 1, "credit", amount=10),
+        _ev("dh2", "a", 2, "debit", amount=4),
+        _ev("dh3", "a", 3, "hold", amount=7),
+    ])
+    add("hold_then_debit_exact_available_then_more_hold", [
+        _ev("he1", "a", 1, "credit", amount=6),
+        _ev("he2", "a", 2, "hold", amount=4),
+        _ev("he3", "a", 3, "debit", amount=3),
+    ])
+    add("reversal_credit_blocked_by_held", [
+        _ev("rb1", "a", 1, "credit", amount=10),
+        _ev("rb2", "a", 2, "hold", amount=8),
+        _ev("rb3", "a", 3, "reversal", reverses="rb1"),
+    ])
+    add("reversal_credit_blocked_by_held_exactly", [
+        _ev("re1", "a", 1, "credit", amount=10),
+        _ev("re2", "a", 2, "hold", amount=10),
+        _ev("re3", "a", 3, "reversal", reverses="re1"),
+    ])
+    add("reversal_credit_blocked_by_partial_capture", [
+        _ev("rp1", "a", 1, "credit", amount=10),
+        _ev("rp2", "a", 2, "hold", amount=8),
+        _ev("rp3", "a", 3, "capture", amount=3, target="rp2"),
+        _ev("rp4", "a", 4, "reversal", reverses="rp1"),
+    ])
+
+    # --- capture limits and lifecycle -------------------------------------
+    add("capture_exceeds_hold_amount", [
+        _ev("ce1", "a", 1, "credit", amount=20),
+        _ev("ce2", "a", 2, "hold", amount=10),
+        _ev("ce3", "a", 3, "capture", amount=11, target="ce2"),
+    ])
+    add("capture_exceeds_remaining_after_partial", [
+        _ev("cp1", "a", 1, "credit", amount=20),
+        _ev("cp2", "a", 2, "hold", amount=10),
+        _ev("cp3", "a", 3, "capture", amount=6, target="cp2"),
+        _ev("cp4", "a", 4, "capture", amount=5, target="cp2"),
+    ])
+    add("capture_after_full_capture", [
+        _ev("cf1", "a", 1, "credit", amount=20),
+        _ev("cf2", "a", 2, "hold", amount=10),
+        _ev("cf3", "a", 3, "capture", amount=10, target="cf2"),
+        _ev("cf4", "a", 4, "capture", amount=1, target="cf2"),
+    ])
+    add("capture_after_release", [
+        _ev("cx1", "a", 1, "credit", amount=20),
+        _ev("cx2", "a", 2, "hold", amount=10),
+        _ev("cx3", "a", 3, "release", target="cx2"),
+        _ev("cx4", "a", 4, "capture", amount=1, target="cx2"),
+    ])
+    add("capture_after_partial_capture_and_release", [
+        _ev("cy1", "a", 1, "credit", amount=20),
+        _ev("cy2", "a", 2, "hold", amount=10),
+        _ev("cy3", "a", 3, "capture", amount=3, target="cy2"),
+        _ev("cy4", "a", 4, "release", target="cy2"),
+        _ev("cy5", "a", 5, "capture", amount=1, target="cy2"),
+    ])
+
+    # --- release limits and lifecycle -------------------------------------
+    add("release_twice", [
+        _ev("lx1", "a", 1, "credit", amount=20),
+        _ev("lx2", "a", 2, "hold", amount=10),
+        _ev("lx3", "a", 3, "release", target="lx2"),
+        _ev("lx4", "a", 4, "release", target="lx2"),
+    ])
+    add("release_twice_after_partial_capture", [
+        _ev("ly1", "a", 1, "credit", amount=20),
+        _ev("ly2", "a", 2, "hold", amount=10),
+        _ev("ly3", "a", 3, "capture", amount=3, target="ly2"),
+        _ev("ly4", "a", 4, "release", target="ly2"),
+        _ev("ly5", "a", 5, "release", target="ly2"),
+    ])
+    add("release_after_full_capture", [
+        _ev("lz1", "a", 1, "credit", amount=20),
+        _ev("lz2", "a", 2, "hold", amount=10),
+        _ev("lz3", "a", 3, "capture", amount=10, target="lz2"),
+        _ev("lz4", "a", 4, "release", target="lz2"),
+    ])
+    add("release_after_partial_captures_exhaust", [
+        _ev("lw1", "a", 1, "credit", amount=20),
+        _ev("lw2", "a", 2, "hold", amount=10),
+        _ev("lw3", "a", 3, "capture", amount=4, target="lw2"),
+        _ev("lw4", "a", 4, "capture", amount=6, target="lw2"),
+        _ev("lw5", "a", 5, "release", target="lw2"),
+    ])
+    add("release_after_release_then_capture", [
+        _ev("lv1", "a", 1, "credit", amount=20),
+        _ev("lv2", "a", 2, "hold", amount=10),
+        _ev("lv3", "a", 3, "release", target="lv2"),
+        _ev("lv4", "a", 4, "capture", amount=1, target="lv2"),
+    ])
+
+    # --- reference integrity for capture/release --------------------------
+    add("capture_unknown_target", [
+        _ev("cu1", "a", 1, "credit", amount=10),
+        _ev("cu2", "a", 2, "hold", amount=5),
+        _ev("cu3", "a", 3, "capture", amount=1, target="ghost"),
+    ])
+    add("release_unknown_target", [
+        _ev("ru1", "a", 1, "credit", amount=10),
+        _ev("ru2", "a", 2, "hold", amount=5),
+        _ev("ru3", "a", 3, "release", target="ghost"),
+    ])
+    add("capture_cross_account", [
+        _ev("ca1", "a", 1, "credit", amount=10),
+        _ev("ca2", "a", 2, "hold", amount=5),
+        _ev("cb1", "b", 1, "capture", amount=1, target="ca2"),
+    ])
+    add("release_cross_account", [
+        _ev("ra1", "a", 1, "credit", amount=10),
+        _ev("ra2", "a", 2, "hold", amount=5),
+        _ev("rb1", "b", 1, "release", target="ra2"),
+    ])
+    add("capture_future_hold", [
+        _ev("cu4", "a", 1, "credit", amount=10),
+        _ev("cu5", "a", 2, "capture", amount=1, target="cu6"),
+        _ev("cu6", "a", 3, "hold", amount=5),
+    ])
+    add("release_future_hold", [
+        _ev("ru4", "a", 1, "credit", amount=10),
+        _ev("ru5", "a", 2, "release", target="ru6"),
+        _ev("ru6", "a", 3, "hold", amount=5),
+    ])
+    add("capture_self_target", [_ev("cs", "a", 1, "capture", amount=1, target="cs")])
+    add("release_self_target", [_ev("rs", "a", 1, "release", target="rs")])
+    add("capture_targets_credit", [
+        _ev("cc1", "a", 1, "credit", amount=10),
+        _ev("cc2", "a", 2, "capture", amount=1, target="cc1"),
+    ])
+    add("capture_targets_debit", [
+        _ev("cd1", "a", 1, "credit", amount=10),
+        _ev("cd2", "a", 2, "debit", amount=2),
+        _ev("cd3", "a", 3, "capture", amount=1, target="cd2"),
+    ])
+    add("capture_targets_capture", [
+        _ev("cg1", "a", 1, "credit", amount=10),
+        _ev("cg2", "a", 2, "hold", amount=5),
+        _ev("cg3", "a", 3, "capture", amount=1, target="cg2"),
+        _ev("cg4", "a", 4, "capture", amount=1, target="cg3"),
+    ])
+    add("capture_targets_release", [
+        _ev("ck1", "a", 1, "credit", amount=10),
+        _ev("ck2", "a", 2, "hold", amount=5),
+        _ev("ck3", "a", 3, "release", target="ck2"),
+        _ev("ck4", "a", 4, "capture", amount=1, target="ck3"),
+    ])
+    add("release_targets_credit", [
+        _ev("lc1", "a", 1, "credit", amount=10),
+        _ev("lc2", "a", 2, "release", target="lc1"),
+    ])
+    add("release_targets_debit", [
+        _ev("ld1", "a", 1, "credit", amount=10),
+        _ev("ld2", "a", 2, "debit", amount=2),
+        _ev("ld3", "a", 3, "release", target="ld2"),
+    ])
+    add("release_targets_capture", [
+        _ev("lg1", "a", 1, "credit", amount=10),
+        _ev("lg2", "a", 2, "hold", amount=5),
+        _ev("lg3", "a", 3, "capture", amount=1, target="lg2"),
+        _ev("lg4", "a", 4, "release", target="lg3"),
+    ])
+    add("release_targets_release", [
+        _ev("lk1", "a", 1, "credit", amount=10),
+        _ev("lk2", "a", 2, "hold", amount=5),
+        _ev("lk3", "a", 3, "release", target="lk2"),
+        _ev("lk4", "a", 4, "release", target="lk3"),
+    ])
+
+    # --- reversal only accepts an earlier credit/debit --------------------
+    add("reversal_targets_hold", [
+        _ev("rh1", "a", 1, "credit", amount=10),
+        _ev("rh2", "a", 2, "hold", amount=4),
+        _ev("rh3", "a", 3, "reversal", reverses="rh2"),
+    ])
+    add("reversal_targets_capture", [
+        _ev("rc1", "a", 1, "credit", amount=10),
+        _ev("rc2", "a", 2, "hold", amount=4),
+        _ev("rc3", "a", 3, "capture", amount=1, target="rc2"),
+        _ev("rc4", "a", 4, "reversal", reverses="rc3"),
+    ])
+    add("reversal_targets_release", [
+        _ev("rr1", "a", 1, "credit", amount=10),
+        _ev("rr2", "a", 2, "hold", amount=4),
+        _ev("rr3", "a", 3, "release", target="rr2"),
+        _ev("rr4", "a", 4, "reversal", reverses="rr3"),
+    ])
+    add("reversal_self_target", [_ev("rv", "a", 1, "reversal", reverses="rv")])
+
+    # --- duplicates and sequences involving new event types ---------------
+    add("duplicate_copy_amount_bool_is_invalid", [
+        _ev("dv1", "a", 1, "credit", amount=10),
+        _ev("dv2", "a", 2, "hold", amount=5),
+        _ev("dv2", "a", 2, "hold", amount=True),
+    ])
+    add("duplicate_copy_missing_target_is_invalid", [
+        _ev("dw1", "a", 1, "credit", amount=10),
+        _ev("dw2", "a", 2, "hold", amount=5),
+        _ev("dw3", "a", 3, "capture", amount=1, target="dw2"),
+        {"event_id": "dw3", "account": "a", "seq": 3, "type": "capture", "amount": 1},
+    ])
+    add("duplicate_conflict_capture_target", [
+        _ev("dx1", "a", 1, "credit", amount=10),
+        _ev("dx2", "a", 2, "hold", amount=5),
+        _ev("dx3", "a", 3, "capture", amount=1, target="dx2"),
+        _ev("dx3", "a", 3, "capture", amount=1, target="dx1"),
+    ])
+    add("duplicate_conflict_release_extra", [
+        _ev("dy1", "a", 1, "credit", amount=10),
+        _ev("dy2", "a", 2, "hold", amount=5),
+        _ev("dy3", "a", 3, "release", target="dy2", amount=1),
+        _ev("dy3", "a", 3, "release", target="dy2", amount=2),
+    ])
+    add("duplicate_conflict_hold_nested_extra", [
+        _ev("dz1", "a", 1, "credit", amount=10),
+        _ev("dz2", "a", 2, "hold", amount=5, memo={"a": [1]}),
+        _ev("dz2", "a", 2, "hold", amount=5, memo={"a": [2]}),
+    ])
+    add("seq_gap_including_hold", [
+        _ev("sg1", "a", 1, "credit", amount=10),
+        _ev("sg3", "a", 3, "hold", amount=1),
+    ])
+    add("seq_duplicate_holds", [
+        _ev("sh1", "a", 1, "credit", amount=10),
+        _ev("sh2", "a", 2, "hold", amount=1),
+        _ev("sh3", "a", 2, "hold", amount=1),
+    ])
     return cases
 
 
@@ -355,43 +832,72 @@ def _random_valid_events(rng):
     events = []
     for account_index in range(rng.randint(1, 3)):
         account = f"r{account_index + 1}"
-        balance = 0
+        available = 0
+        held = 0
         originals = []
         reversed_ids = set()
-        for seq in range(1, rng.randint(1, 7) + 1):
-            candidates = [("credit", None)]
-            if balance > 0:
-                candidates.append(("debit", None))
-            for original in originals:
-                if original["event_id"] in reversed_ids:
-                    continue
-                if original["type"] == "debit" or balance >= original["amount"]:
-                    candidates.append(("reversal", original))
-            kind, target = rng.choice(candidates)
+        holds = []
+        for seq in range(1, rng.randint(1, 9) + 1):
+            choices = ["credit"]
+            if available > 0:
+                choices.extend(["debit", "hold"])
+            open_holds = [hold for hold in holds if not hold["released"] and hold["remaining"] > 0]
+            if open_holds:
+                choices.extend(["capture", "release"])
+            reversable = [
+                (event_id, kind, amount)
+                for event_id, kind, amount in originals
+                if event_id not in reversed_ids and (kind == "debit" or available >= amount)
+            ]
+            if reversable:
+                choices.append("reversal")
+            kind = rng.choice(choices)
+            event_id = f"{account}-e{seq}"
             if kind == "credit":
                 amount = rng.randint(1, 12)
-                event = _ev(f"{account}-e{seq}", account, seq, "credit", amount=amount)
-                balance += amount
-                originals.append(event)
+                event = _ev(event_id, account, seq, "credit", amount=amount)
+                available += amount
+                originals.append((event_id, "credit", amount))
             elif kind == "debit":
-                amount = rng.randint(1, balance)
-                event = _ev(f"{account}-e{seq}", account, seq, "debit", amount=amount)
-                balance -= amount
-                originals.append(event)
+                amount = rng.randint(1, available)
+                event = _ev(event_id, account, seq, "debit", amount=amount)
+                available -= amount
+                originals.append((event_id, "debit", amount))
+            elif kind == "hold":
+                amount = rng.randint(1, available)
+                event = _ev(event_id, account, seq, "hold", amount=amount)
+                available -= amount
+                held += amount
+                holds.append({"id": event_id, "remaining": amount, "released": False})
+            elif kind == "capture":
+                hold = rng.choice(open_holds)
+                amount = rng.randint(1, hold["remaining"])
+                event = _ev(event_id, account, seq, "capture", amount=amount, target=hold["id"])
+                hold["remaining"] -= amount
+                held -= amount
+            elif kind == "release":
+                hold = rng.choice(open_holds)
+                event = _ev(event_id, account, seq, "release", target=hold["id"])
+                available += hold["remaining"]
+                held -= hold["remaining"]
+                hold["remaining"] = 0
+                hold["released"] = True
             else:
-                event = _ev(
-                    f"{account}-e{seq}", account, seq, "reversal",
-                    reverses=target["event_id"],
-                )
-                reversed_ids.add(target["event_id"])
-                if target["type"] == "credit":
-                    balance -= target["amount"]
+                target_id, target_kind, target_amount = rng.choice(reversable)
+                event = _ev(event_id, account, seq, "reversal", reverses=target_id)
+                reversed_ids.add(target_id)
+                if target_kind == "credit":
+                    available -= target_amount
                 else:
-                    balance += target["amount"]
-            if rng.random() < 0.5:
+                    available += target_amount
+            if rng.random() < 0.4:
                 event["memo"] = rng.choice(["alpha", "beta", "gamma"])
                 if rng.random() < 0.3:
                     event["meta"] = {"tags": [rng.randint(0, 3)], "ok": True}
+            if kind in ("capture", "release") and rng.random() < 0.2:
+                event["reverses"] = "not-a-reference"
+            if kind == "reversal" and rng.random() < 0.2:
+                event["target"] = "not-a-reference"
             events.append(event)
     count = rng.randint(0, min(3, len(events)))
     events.extend(copy.deepcopy(event) for event in rng.sample(events, count))
@@ -399,50 +905,162 @@ def _random_valid_events(rng):
     return events
 
 
-def _random_cases(seed=6006, valid_target=10):
+def _random_cases(seed=6006, valid_target=12):
     rng = random.Random(seed)
     valid = [
         {"id": f"random_valid_{index}", "events": _random_valid_events(rng)}
         for index in range(1, valid_target + 1)
     ]
     invalid = []
-    for index in range(1, 4):
-        credit = rng.randint(1, 9)
+    for index in range(1, 6):
+        p = f"z{index}"
+        credit = rng.randint(2, 9)
+
         events = [
-            _ev(f"u{index}-a", "u", 1, "credit", amount=credit),
-            _ev(f"u{index}-b", "u", 2, "debit", amount=credit + rng.randint(1, 4)),
+            _ev(p + "-d1", "ru", 1, "credit", amount=credit),
+            _ev(p + "-d2", "ru", 2, "debit", amount=credit + rng.randint(1, 4)),
         ]
         rng.shuffle(events)
-        invalid.append({"id": f"random_invalid_underfunded_{index}", "events": events})
+        invalid.append({"id": f"random_invalid_debit_{index}", "events": events})
+
         events = [
-            _ev(f"g{index}-a", "g", 1, "credit", amount=rng.randint(1, 9)),
-            _ev(f"g{index}-c", "g", 3, "credit", amount=rng.randint(1, 9)),
+            _ev(p + "-h1", "rh", 1, "credit", amount=credit),
+            _ev(p + "-h2", "rh", 2, "hold", amount=credit + rng.randint(1, 4)),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_hold_{index}", "events": events})
+
+        available = rng.randint(0, credit - 1)
+        hold_amount = credit - available
+        debit_amount = rng.randint(available + 1, credit)
+        events = [
+            _ev(p + "-b1", "rb", 1, "credit", amount=credit),
+            _ev(p + "-b2", "rb", 2, "hold", amount=hold_amount),
+            _ev(p + "-b3", "rb", 3, "debit", amount=debit_amount),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_held_blocks_debit_{index}", "events": events})
+
+        hold_amount = rng.randint(1, credit)
+        events = [
+            _ev(p + "-r1", "rr", 1, "credit", amount=credit),
+            _ev(p + "-r2", "rr", 2, "hold", amount=hold_amount),
+            _ev(p + "-r3", "rr", 3, "reversal", reverses=p + "-r1"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_held_blocks_credit_reversal_{index}", "events": events})
+
+        hold_amount = rng.randint(2, 9)
+        events = [
+            _ev(p + "-c1", "rc", 1, "credit", amount=hold_amount),
+            _ev(p + "-c2", "rc", 2, "hold", amount=hold_amount),
+            _ev(p + "-c3", "rc", 3, "capture", amount=hold_amount + rng.randint(1, 3),
+                target=p + "-c2"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_capture_overflow_{index}", "events": events})
+
+        hold_amount = rng.randint(2, 9)
+        first_capture = rng.randint(1, hold_amount - 1)
+        events = [
+            _ev(p + "-x1", "rx", 1, "credit", amount=hold_amount),
+            _ev(p + "-x2", "rx", 2, "hold", amount=hold_amount),
+            _ev(p + "-x3", "rx", 3, "capture", amount=first_capture, target=p + "-x2"),
+            _ev(p + "-x4", "rx", 4, "release", target=p + "-x2"),
+            _ev(p + "-x5", "rx", 5, "capture", amount=1, target=p + "-x2"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_capture_after_release_{index}", "events": events})
+
+        hold_amount = rng.randint(1, 9)
+        events = [
+            _ev(p + "-l1", "rl", 1, "credit", amount=hold_amount),
+            _ev(p + "-l2", "rl", 2, "hold", amount=hold_amount),
+            _ev(p + "-l3", "rl", 3, "release", target=p + "-l2"),
+            _ev(p + "-l4", "rl", 4, "release", target=p + "-l2"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_release_twice_{index}", "events": events})
+
+        events = [
+            _ev(p + "-f1", "rl2", 1, "credit", amount=hold_amount),
+            _ev(p + "-f2", "rl2", 2, "hold", amount=hold_amount),
+            _ev(p + "-f3", "rl2", 3, "capture", amount=hold_amount, target=p + "-f2"),
+            _ev(p + "-f4", "rl2", 4, "release", target=p + "-f2"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_release_after_full_capture_{index}", "events": events})
+
+        events = [
+            _ev(p + "-g1", "rg", 1, "credit", amount=10),
+            _ev(p + "-g2", "rg", 2, "capture", amount=1, target=p + "-g3"),
+            _ev(p + "-g3", "rg", 3, "hold", amount=rng.randint(1, 6)),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_future_capture_{index}", "events": events})
+
+        events = [
+            _ev(p + "-u1", "rx2", 1, "credit", amount=10),
+            _ev(p + "-u2", "rx2", 2, "hold", amount=5),
+            _ev(p + "-u3", "rx2", 3, "capture", amount=1, target="no-such-id"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_unknown_capture_target_{index}", "events": events})
+
+        events = [
+            _ev(p + "-t1", "ry", 1, "credit", amount=10),
+            _ev(p + "-t2", "ry", 2, "capture", amount=1, target=p + "-t1"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_capture_wrong_type_{index}", "events": events})
+
+        events = [
+            _ev(p + "-w1", "ry2", 1, "credit", amount=rng.randint(1, 9)),
+            _ev(p + "-w2", "ry2", 2, "hold", amount=rng.randint(1, 4)),
+            _ev(p + "-w3", "ry2", 3, "reversal", reverses=p + "-w2"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_reversal_of_hold_{index}", "events": events})
+
+        events = [
+            _ev(p + "-a1", "ra", 1, "credit", amount=10),
+            _ev(p + "-a2", "ra", 2, "hold", amount=5),
+            _ev(p + "-a3", "rb2", 1, "capture", amount=1, target=p + "-a2"),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_cross_account_capture_{index}", "events": events})
+
+        events = [
+            _ev(p + "-k1", "rk", 1, "credit", amount=rng.randint(2, 9)),
+            _ev(p + "-k3", "rk", 3, "hold", amount=1),
         ]
         rng.shuffle(events)
         invalid.append({"id": f"random_invalid_gap_{index}", "events": events})
-        original = _ev(f"d{index}-a", "d", 1, "credit", amount=rng.randint(1, 9))
+
+        original = _ev(p + "-q1", "rq", 1, "hold", amount=rng.randint(1, 9))
         conflict = copy.deepcopy(original)
         conflict["amount"] = original["amount"] + 1
         events = [original, conflict]
         rng.shuffle(events)
         invalid.append({"id": f"random_invalid_duplicate_{index}", "events": events})
-        amount = rng.randint(1, 9)
+
+        credit = rng.randint(3, 9)
+        debit = rng.randint(1, credit - 1)
         events = [
-            _ev(f"f{index}-a", "f", 1, "reversal", reverses=f"f{index}-b"),
-            _ev(f"f{index}-b", "f", 2, "credit", amount=amount),
-        ]
-        rng.shuffle(events)
-        invalid.append({"id": f"random_invalid_future_reversal_{index}", "events": events})
-        credit = rng.randint(2, 9)
-        debit = rng.randint(1, credit)
-        events = [
-            _ev(f"t{index}-a", "t", 1, "credit", amount=credit),
-            _ev(f"t{index}-b", "t", 2, "debit", amount=debit),
-            _ev(f"t{index}-c", "t", 3, "reversal", reverses=f"t{index}-b"),
-            _ev(f"t{index}-d", "t", 4, "reversal", reverses=f"t{index}-b"),
+            _ev(p + "-j1", "rj", 1, "credit", amount=credit),
+            _ev(p + "-j2", "rj", 2, "debit", amount=debit),
+            _ev(p + "-j3", "rj", 3, "reversal", reverses=p + "-j2"),
+            _ev(p + "-j4", "rj", 4, "reversal", reverses=p + "-j2"),
         ]
         rng.shuffle(events)
         invalid.append({"id": f"random_invalid_double_reversal_{index}", "events": events})
+
+        events = [
+            _ev(p + "-n1", "rn", 1, "reversal", reverses=p + "-n2"),
+            _ev(p + "-n2", "rn", 2, "credit", amount=rng.randint(1, 9)),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_future_reversal_{index}", "events": events})
     return valid, invalid
 
 
@@ -470,20 +1088,24 @@ def _describe(record):
     status = record.get("status")
     if status == "error":
         return "raised " + str(record.get("error", "an exception"))
-    if status == "dict":
-        return "returned balances that do not match the required result"
+    if status == "state":
+        return "returned ledger states that do not match the required result"
     if status == "bad_type":
-        return "returned a value of type " + str(record.get("type_name", "unknown"))
+        return "returned an invalid value (" + str(record.get("type_name", "unknown")) + ")"
     return "produced an unexpected result record"
 
 
-def _balances_ok(actual, expected):
+def _state_ok(actual, expected):
     if not isinstance(actual, dict) or set(actual) != set(expected):
         return False
-    for account, balance in expected.items():
-        value = actual.get(account)
-        if type(value) is not int or value < 0 or value != balance:
+    for account, state in expected.items():
+        got = actual.get(account)
+        if not isinstance(got, dict) or set(got) != {"available", "held"}:
             return False
+        for key in ("available", "held"):
+            value = got[key]
+            if type(value) is not int or value < 0 or value != state[key]:
+                return False
     return True
 
 
@@ -553,9 +1175,9 @@ def evaluate(workspace, task_dir):
         elif record is None:
             passed = False
             message = f"valid ledger {case['id']}: no result was produced"
-        elif record.get("status") == "dict" and _balances_ok(record.get("value"), expected):
+        elif record.get("status") == "state" and _state_ok(record.get("value"), expected):
             passed = True
-            message = f"valid ledger {case['id']}: balances were replayed exactly"
+            message = f"valid ledger {case['id']}: available and held were replayed exactly"
         else:
             passed = False
             message = f"valid ledger {case['id']}: expected {expected}, candidate {_describe(record)}"

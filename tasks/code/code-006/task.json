@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-006",
   "category": "code",
-  "title": "事件账本乱序重放与冲正",
+  "title": "事件账本：冻结、分次扣款、释放与冲正的状态机重放",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -11,6 +11,9 @@
     "event_validation",
     "deterministic_replay",
     "idempotency",
-    "state_invariants"
+    "state_invariants",
+    "resource_reservations",
+    "multi_step_transactions",
+    "referential_integrity"
   ]
 }
