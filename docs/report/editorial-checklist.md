@@ -6,12 +6,12 @@
 
 | 成员 | 负责类别 | 当前可见题目 | 可并入本文的真实模型结果 | 状态 |
 |---|---|---:|---|---|
-| A | code / environment | 13/13 ready | 13 题有效 pilot + 13 题正式 baseline + 13 参考解，另有 2 条环境受影响尝试 | 已完成本稿并归档 |
+| A | code / environment | 13/13 ready | 最终 pilot 12 通过 + 1 超时、baseline 12 通过 + 1 超时（code-005）；参考解 13/13；含多轮难度版本与 2 条环境受影响历史 | 已完成本稿并归档 |
 | B | data / database | 2 道原始 demo | 未提供 | 等 B 提交 |
 | C | documents / planning | 2 道原始 demo | 未提供 | 等 C 提交；C 同时维护共享评测配置 |
 | D | browser / api | 2 道原始 demo | 未提供 | 等 D 提交 |
 
-因此当前不能生成“全组 50 题总体成功率”。`results/a-baseline/summary.json` 中 `success_rate=null`，只有 A 的 code（7/7）和 environment（6/6）切片通过；其他类别保持未运行/待补齐，不得手改为 50 题总体结论。
+因此当前不能生成“全组 50 题总体成功率”。`results/a-baseline/summary.json` 中 `success_rate=null`，A 的 code 为 6 passed + 1 timed_out，environment 为 6 passed；正式汇总为 passed=12、timed_out=1、not_run=6。其他类别保持未运行/待补齐，不得手改为全组总体结论。
 
 ## 2. 各成员提交统稿的最小材料
 
@@ -38,7 +38,7 @@ python tools/verify_evidence.py
 
 - 报告中的题目数量、负责人、状态与 `docs/task_plan.csv`、各 `task.json` 一致；终稿目标为恰好 50 题、所有题目 ready、8 类配额为 7/6/7/6/6/6/6/6。
 - 配置、框架、依赖、题目版本发生任何改变，旧运行只作为历史记录；报告只使用与当前指纹一致的运行或明确标注为过期。
-- 将 `bench report` 的 `passed`、`failed`、`timed_out`、`agent_error` 与 `environment_audit` 的 `environment_affected` 分开；不能把 `checker_success=true` 直接当作有效模型成功率。
+- 将 `bench report` 的 `passed`、`failed`、`timed_out`、`agent_error` 与 `environment_audit` 的 `environment_affected` 分开；不能把 `checker_success=true` 直接当作有效模型成功率。当前 code-005 的退出码 124/timed_out=true、checker_success=true 正是必须按超时计失败的案例；审计的 goal_acceptance_count=13 只是工作区目标检查口径。
 - 对每个报告的案例确认 `trace/dsh.raw.jsonl` 与 `trace/agent.jsonl` 存在、非空、结构合法；案例叙述只引用可观察的工具调用、文件变化和验收结果。
 - 把 models 实际版本写为配置记录版本；若服务端更新导致标识映射变化，按当次记录注明，不把旧名当作确定模型。
 - 最终报告至少含摘要、引言、相关工作、构建方法、实验设置、结果与分析、局限、结论、参考文献、附录；至少三个有真实轨迹的案例；导出 PDF 并核对分页、表格与中文字体。
@@ -53,8 +53,8 @@ python tools/verify_evidence.py
 
 ## 5. 当前 A 稿可复用的证据入口
 
-- 有效正式基线：`results/a-baseline/baseline.csv`、`results/a-baseline/summary.json`
-- pilot 汇总：`results/a-pilot/summary.json`
-- 有效 pilot 的环境审计：`results/a-audit/environment_audit.json`（最新有效 run 均 clean）
-- 证据归档：`evidence/<run_id>/`，共 41 份，`archive_sha256.json` 与 `run.json` 可逐项核对
+- 最终正式基线：`results/a-baseline/baseline.csv`、`results/a-baseline/summary.json`（passed=12、timed_out=1、not_run=6）
+- 最终 pilot 汇总：`results/a-pilot/summary.json`（同为 passed=12、timed_out=1、not_run=6）
+- 最终 pilot 的环境审计：`results/a-audit/environment_audit.json`（environment_affected_count=0；goal_acceptance_count=13 不等同于正式成功）
+- 证据归档：`evidence/<run_id>/`，共 63 份（含各难度版本与被替代的历史），`archive_sha256.json` 与 `run.json` 可逐项核对；最终统计只取各题当前指纹的最新运行
 - A 贡献记录：`contributions/A.md`
