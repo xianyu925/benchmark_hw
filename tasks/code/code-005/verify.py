@@ -995,11 +995,12 @@ def _explicit_unsat_cases():
 def _large_cases():
     """Deterministic large cases with expectations proven by construction.
 
-    Every case has 24 packages with two versions each, so the complete
-    assignment space has 3**24 > 3**20 points.  The expectations below are
-    derived from the visible structure (documented per case), NOT by running
-    the candidate or by treating the reference answer as an oracle; the
-    exhaustive oracle is intentionally not called on these cases.
+    The suite has seven cases, each with 20-24 packages and 2-4 versions per
+    package; every complete assignment space is greater than 3**20.  The
+    expectations below are derived from the visible structure (documented per
+    case), NOT by running the candidate or by treating the reference answer as
+    an oracle; the exhaustive oracle is intentionally not called on these
+    cases.
     """
     cases = []
 
@@ -1132,6 +1133,74 @@ def _large_cases():
         "expected": expected,
         "certified": True,
     })
+
+    # L5-L7: three layers of the feature-mutex optional-decoy family.  a_root
+    # is required and its alternatives group contains a_req plus k optional
+    # decoys.  Every a_req version declares f0 and f1, with feature dependencies
+    # f0 -> a_dep>=3.0.0 and f1 -> a_dep<3.0.0.  Each decoy has two versions
+    # whose ordinary dependency requests a_req[f0] (even index) or a_req[f1]
+    # (odd index).  a_dep, a_req, a_root are roots.  Lexicographically a_dep
+    # highest is 4.0.0, which satisfies f0 but not f1; a_req 4.0.0 and a_root
+    # 2.0.0 follow.  Thus every even decoy can be selected at its highest
+    # 2.0.0 (its f0 request is satisfied), while every odd decoy is forced
+    # MISSING (its f1 request would contradict a_dep 4.0.0).  This is unique
+    # optimal, but the optional decoys are reachable through the a_root
+    # alternatives group, so a high-version-first search explores a symmetric
+    # choice for all of them before discovering the f0/f1 contradiction.
+    # The g-packages are root-required equalities to 1.0.0: they only raise the
+    # assignment space to 3**20 for the smaller layers (and are trivial to
+    # propagate).  All three cases have exactly 20 packages and 2-4 versions.
+    def mutex_case(k, filler_count):
+        decoys = [f"d{index:02d}" for index in range(k)]
+        version_texts = ["4.0.0", "3.0.0", "2.0.0", "1.0.0"]
+        registry = {
+            "a_root": [
+                {"version": "2.0.0", "alternatives": [["a_req>=1.0.0"] + decoys]},
+                {"version": "1.0.0", "alternatives": [["a_req>=1.0.0"] + decoys]},
+            ],
+            "a_req": [
+                {
+                    "version": version,
+                    "features": {
+                        "f0": ["a_dep>=3.0.0"],
+                        "f1": ["a_dep<3.0.0"],
+                    },
+                }
+                for version in version_texts
+            ],
+            "a_dep": [{"version": version} for version in version_texts],
+        }
+        for index, decoy in enumerate(decoys):
+            feature = "f0" if index % 2 == 0 else "f1"
+            registry[decoy] = [
+                {"version": "2.0.0", "dependencies": [f"a_req[{feature}]"]},
+                {"version": "1.0.0", "dependencies": [f"a_req[{feature}]"]},
+            ]
+        requirements = ["a_root", "a_req", "a_dep"]
+        for index in range(filler_count):
+            name = f"g{index:02d}"
+            registry[name] = [{"version": version} for version in version_texts]
+            requirements.append(f"{name}==1.0.0")
+        expected = {"a_dep": "4.0.0", "a_req": "4.0.0", "a_root": "2.0.0"}
+        for index in range(0, k, 2):
+            expected[f"d{index:02d}"] = "2.0.0"
+        for index in range(filler_count):
+            expected[f"g{index:02d}"] = "1.0.0"
+        return registry, requirements, expected
+
+    for case_id, k, filler_count in (
+        ("large_feature_mutex_k10", 10, 7),
+        ("large_feature_mutex_k12", 12, 5),
+        ("large_feature_mutex_k17", 17, 0),
+    ):
+        registry, requirements, expected = mutex_case(k, filler_count)
+        cases.append({
+            "id": case_id,
+            "registry": registry,
+            "requirements": requirements,
+            "expected": expected,
+            "certified": True,
+        })
 
     return cases
 

@@ -1,4 +1,4 @@
-"""Regression tests for code-005 (v4): isolated temporary repository copies.
+"""Regression tests for code-005 (v6): isolated temporary repository copies.
 
 The task asks for the unique canonical lexicographic optimum under negative
 conflict constraints, version features whose dependency lists activate
@@ -7,8 +7,9 @@ options all act like dependency edges.  These tests verify that the reference
 and a genuinely different exhaustive implementation pass, while old-style
 feasible but non-optimal solvers, greedy/backtracking-broken solvers,
 conflict-ignoring solvers, feature/alternative near misses, invalid validators
-and corrupted candidates are rejected.  All runs are prepared under a temporary
-copy of the repository.
+and corrupted candidates are rejected.  The suite also includes scale cases and
+feature-mutex optional-decoy cases that defeat high-version-first search; all
+runs are prepared under a temporary copy of the repository.
 """
 import contextlib
 import copy
@@ -412,15 +413,41 @@ def _propagate_simple(packages, roots, decisions):
     }
     required = {constraint[0] for constraint in roots}
     constraints = {}
+    requests = {}
     for constraint in roots:
         constraints.setdefault(constraint[0], []).append(constraint)
+        if constraint[3]:
+            requests.setdefault(constraint[0], set()).update(constraint[3])
     forbidden = {}
     for name, entry in selected.items():
         for constraint in entry[2]:
             required.add(constraint[0])
             constraints.setdefault(constraint[0], []).append(constraint)
+            if constraint[3]:
+                requests.setdefault(constraint[0], set()).update(constraint[3])
         for conflict in entry[3]:
             forbidden.setdefault(conflict[0], []).append(conflict)
+    processed = {name: set() for name in selected}
+    changed = True
+    while changed:
+        changed = False
+        for name, entry in selected.items():
+            declared = entry[4]
+            for feature in list(requests.get(name, ())):
+                if feature not in declared:
+                    return None
+                if feature in processed[name]:
+                    continue
+                processed[name].add(feature)
+                changed = True
+                for constraint in declared[feature]:
+                    required.add(constraint[0])
+                    constraints.setdefault(constraint[0], []).append(constraint)
+                    if constraint[3]:
+                        before = len(requests.get(constraint[0], ()))
+                        requests.setdefault(constraint[0], set()).update(constraint[3])
+                        if len(requests.get(constraint[0], ())) != before:
+                            changed = True
     if any(name not in packages for name in required):
         return None
     domains = {}
@@ -438,15 +465,20 @@ def _propagate_simple(packages, roots, decisions):
             if any(_matches(entry[1], conflict)
                    for conflict in forbidden.get(name, ())):
                 return None
+            if any(feature not in entry[4] for feature in requests.get(name, ())):
+                return None
             domains[name] = [entry]
             continue
         allowed = []
+        wanted = requests.get(name, set())
         for entry in entries:
             if any(not _matches(entry[1], constraint)
                    for constraint in constraints.get(name, ())):
                 continue
             if any(_matches(entry[1], conflict)
                    for conflict in forbidden.get(name, ())):
+                continue
+            if any(feature not in entry[4] for feature in wanted):
                 continue
             allowed.append(entry)
         if name not in required:
@@ -852,7 +884,7 @@ class Code005Tests(unittest.TestCase):
                     verify._optimum(case["registry"], case["requirements"])
                 )
         large_cases = verify._large_cases()
-        self.assertEqual(len(large_cases), 4)
+        self.assertEqual(len(large_cases), 7)
         large_sat = large_unsat = 0
         for case in large_cases:
             with self.subTest(case=case["id"]):
@@ -872,7 +904,7 @@ class Code005Tests(unittest.TestCase):
                     self.assertTrue(verify._solution_ok(
                         case["registry"], case["requirements"], case["expected"]
                     ))
-        self.assertEqual(large_sat, 3)
+        self.assertEqual(large_sat, 6)
         self.assertEqual(large_unsat, 1)
 
     def test_14_random_small_registries_with_features_and_alternatives_agree(self):
