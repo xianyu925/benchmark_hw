@@ -1,4 +1,4 @@
-> **成员 C 加强版**　[真实试跑报告](docs/C-pilot.md) · [题目变化与离线验证](contributions/C.md)。12 道题已完成试跑，正式基线未运行。
+> **成员 C 挑战版**　[本轮真实试跑与复核](docs/C-challenge.md) · [贡献记录](contributions/C.md)。只改动 C 的三道规划题。保留全部尝试，未运行正式基线。
 
 # VerifyFlow-50：四人协作 Benchmark 框架
 

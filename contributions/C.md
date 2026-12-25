@@ -1,12 +1,24 @@
-# 成员 C · 加强版验证记录
+# 成员 C 挑战版验证记录
 
-方丁龙 · 241880393 · vincent123421 · 2026-12-22
+方丁龙 · 241880393 · vincent123421 · 2026-12-25
 
-基于原版 6cbed8f，在独立分支 work/member-c-hard 开发。用 Codex 辅助出题、编程和验证。加强版题目提交为 2f8fa38。全部 12 题均为 draft，已完成一次真实试跑。原版的模型成绩与归档不适用于本版。
+在独立分支 work/member-c-challenge 上，以加强版为起点，用 Codex 辅助出题、编程、试跑与核验。两道 001 扩写自仓库示例，其余十题自行设计。文档 6 题、规划 6 题，均为 draft。演进过程与所有挑战版模型尝试见[试跑报告](../docs/C-challenge.md)。
 
-原版两道 001 扩写自仓库示例，另十道为自行设计。本版保留第一阶段，新增第二阶段。模型须保留原始交付物，并生成 review.json。两个阶段分开计分，全部检查通过才算整题成功。
+## 挑战版新增内容
 
-## 题目变化
+仅扩展 planning-002、004、005，保留原有文件要求，新增四份可独立验收的交付物。其他九题未改。各阶段必须全部通过。模型在隔离环境中只看到题面和输入。固定输出由独立核算程序复核后存入参考目录，更新输入时须重新生成并核对。
+
+| 阶段 | 交付文件 | 复核方法 |
+|---|---|---|
+| 三 | field_result.json | [独立场地核算](../tools/crosscheck_field.py)核对指标分布、位置频次和指定排名 |
+| 四 | joint_result.json | [联合调度复核](../tools/crosscheck_joint.py)重新计算各指标组合的权重、频次和前缀区间 |
+| 五 | ring_result.json | [周期复核](../tools/crosscheck_ring.py)用分类连续段重算最小周期和对称类 |
+| 六 | duo_result.json | [双班复核](../tools/crosscheck_duo.py)直接按有序班次对与对称约束计数，独立于参考解的休息类别序列算法 |
+
+## 原有两阶段
+
+第一阶段提交满足约束的业务结果，第二阶段补交 review.json。下表保留第二阶段设计。
+
 
 | 题号 | 第二阶段 | 新增判断 |
 |---|---|---|
@@ -38,26 +50,28 @@
 
 ## 离线证据
 
-12 份参考解与 12 份正确样例通过，12 份仅第二阶段出错的反例均正常判错。所有规划题的正确样例由独立核算程序生成。文档题第二阶段的正确样例来自人工规则标注表，与验收器共用标注，另由参考程序从输入计算核对。装箱题单独测试两种并列最优解均通过、可行但次优的方案失败。
+12 份参考解与 12 份正确样例通过，12 份仅第二阶段出错的反例均正常判错。规划题第二阶段正确样例由独立核算程序生成。新增阶段在正反例中均放入核验过的标准文件，仅用于隔离第二阶段错误。专项测试另行破坏新增文件来验证拒绝逻辑。文档题第二阶段的正确样例来自人工规则标注表，与验收器共用标注，另由参考程序从输入计算核对。装箱题单独测试两种并列最优解均通过、可行但次优的方案失败。
 
 初测发现 documents-006 的 T4 标注未正确扣除中断时间。复核为 15 分钟普通优先级加上 115 分钟双倍扣点，合计 245 点，已更正并重测。早期实验排程的维护窗口导致无可行排程，已调整后再次穷举。
 
-结构校验通过，C 专项测试 3 项和框架示例测试 19 项均通过。未重跑其他成员的专项测试。压缩包附 [36 条归档索引](../results/c-offline/index.json)、[运行明细](../results/hard/records.csv) 和离线日志。
-
-## 真实模型试跑
-
-2026-12-22 在 cebf4f6 上使用隔离配置试跑加强版各题一次。文档 6/6，规划 6/6。详见[完整报告](../docs/C-pilot.md)和[运行索引](../results/c-pilot/comparison.csv)。正式实验尚未启动。
+[离线索引](../results/c-offline/index.json)列出当前 12 题的参考、正例与反例。未修改的九题沿用先前归档，三道挑战题使用当前版本的参考解和正反例。全部归档已重新判题。旧版和新版试跑分开统计。
 
 ## 本地复核
 
-在仓库根目录执行以下命令，Python 3.11 以上即可，无需密钥。
+在项目根目录执行以下命令，无需密钥。
 
 ~~~powershell
 py -3.13 -B -m bench validate
-py -3.13 -B -m unittest discover -s tests -p test_member_c.py -v
-py -3.13 -B -m unittest discover -s tests -p test_demo.py -v
+foreach ($suite in 'member_c','field','ring','duo','demo') {
+    py -3.13 -B -m unittest discover -s tests -p "test_$suite.py" -v
+}
 py -3.13 -B tools/verify_c_counts.py
+py -3.13 -B tools/crosscheck_field.py
+py -3.13 -B tools/crosscheck_joint.py
+py -3.13 -B tools/crosscheck_ring.py
+py -3.13 -B tools/crosscheck_duo.py
 py -3.13 -B tools/verify_evidence.py
+py -3.13 -B tools/audit_challenge.py
 ~~~
 
-重新生成离线记录可执行 py -3.13 -B tools/check_member_c.py。该命令会更新离线索引。原版模型结果不可沿用，正式冻结和评测前须与组员确认统一配置。
+结构校验覆盖 29 题，零错误、零警告。C 专项 9 项与框架示例 19 项均通过。没有重跑其他成员的专项测试。四项独立核算日志和专项测试日志见 [results/challenge](../results/challenge)。正式冻结与评测前仍须和组员确认配置。

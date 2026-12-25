@@ -39,7 +39,17 @@ def inspect(run):
     ):
         raise ValueError("Recorded checks differ: " + run.name)
     ex = r.get("execution", {})
-    stats = dict(unsupported=0, calls=0, results=0, nonzero=0, truncated=0, final=False, events=0)
+    stats = dict(
+        unsupported=0,
+        shell_unknown=0,
+        unanswered=0,
+        calls=0,
+        results=0,
+        nonzero=0,
+        truncated=0,
+        final=False,
+        events=0,
+    )
     state = "accepted" if not failed else "rejected"
     if r["mode"] == "pilot":
         if r["config"] != CONFIG or r["config_sha256"] != cli.digest(CONFIG):
@@ -81,8 +91,11 @@ def inspect(run):
                 v = json.loads(event["result"])
                 if v["code"] != 0:
                     stats["nonzero"] += 1
+                if v["code"] == -1:
+                    stats["shell_unknown"] += 1
                 if v["code"] == 125:
                     raise ValueError("Container error: " + run.name)
+        stats["unanswered"] = len(seen)
         stats["final"] = native[-1]["type"] == "final" and native[-1]["reason"]["kind"] == "completed"
         if ex["timed_out"] and ex["elapsed_seconds"] >= CONFIG["budget_seconds"]:
             state = "budget_exhausted" if failed else "accepted_at_timeout"
@@ -90,6 +103,17 @@ def inspect(run):
             state = "review_environment"
         else:
             state = "failed_checks" if failed else "passed"
+    missing = []
+    if tid in {"planning-002", "planning-004", "planning-005"}:
+        first = {"planning-002": "route", "planning-004": "packing", "planning-005": "rollout"}[tid]
+        for name in [first, "review", "field_result", "joint_result", "ring_result", "duo_result"]:
+            if (
+                name == first
+                or (t / "input" / (name.removesuffix("_result") + ".json")).is_file()
+                or name == "review"
+            ):
+                if not (run / "workspace" / (name + ".json")).is_file():
+                    missing.append(name + ".json")
     return dict(
         task_id=tid,
         mode=r["mode"],
@@ -104,6 +128,7 @@ def inspect(run):
         passed=len(verdict) - len(failed),
         checks=len(verdict),
         failed_checks=" ".join(failed),
+        missing_files=" ".join(missing),
         **stats
     )
 

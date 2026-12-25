@@ -1,4 +1,6 @@
-# 成员 C 加强版试跑结果
+# 历史记录 · 成员 C 两阶段版试跑结果
+
+> 本页仅记录上一版。当前版本和完整尝试记录见[挑战版报告](C-challenge.md)。历史归档请在原加强版项目中查阅。
 
 2026-12-22 · 方丁龙 · 241880393 · vincent123421
 
@@ -30,10 +32,10 @@
 | [documents-005](../evidence/20261222T074326-documents-005-26288e42/result.json) | 在供应商限额和联采折扣下重新定标 | 14 + 5 | 18.06 | 106.64 | 5 | 0 |
 | [documents-006](../evidence/20261222T074430-documents-006-b1a30bdc/result.json) | 重建升级后服务时钟与超时窗口 | 23 + 8 | 20.80 | 60.60 | 3 | 0 |
 | [planning-001](../evidence/20261222T074434-planning-001-b310e4bf/result.json) | 优化四人实验的完工时间和场地费 | 6 + 10 | 22.43 | 76.26 | 11 | 1 |
-| [planning-002](../evidence/20261222T074446-planning-002-d62ee8a6/result.json) | 优化十二站取送与载货里程 | 7 + 11 | 13.01 | 66.61 | 9 | 2 |
+| planning-002 | 优化十二站取送与载货里程 | 7 + 11 | 13.01 | 66.61 | 9 | 2 |
 | [planning-003](../evidence/20261222T074449-planning-003-ee171932/result.json) | 平衡夜班人数与组长负担 | 7 + 11 | 16.04 | 75.05 | 9 | 0 |
-| [planning-004](../evidence/20261222T074514-planning-004-32037588/result.json) | 优化冷链装箱费用和冷箱占用 | 13 + 19 | 20.16 | 77.17 | 7 | 1 |
-| [planning-005](../evidence/20261222T074531-planning-005-dab514e7/result.json) | 优化多批次上线峰值与累计等待 | 9 + 15 | 16.37 | 44.83 | 5 | 1 |
+| planning-004 | 优化冷链装箱费用和冷箱占用 | 13 + 19 | 20.16 | 77.17 | 7 | 1 |
+| planning-005 | 优化多批次上线峰值与累计等待 | 9 + 15 | 16.37 | 44.83 | 5 | 1 |
 | [planning-006](../evidence/20261222T074552-planning-006-fd909430/result.json) | 优化四周补货现金流与仓储压力 | 9 + 13 | 22.58 | 65.71 | 5 | 0 |
 
 ## 哪些地方发生了错误
@@ -50,17 +52,5 @@
 - 提交 cebf4f6，题目版本 2f8fa38，状态 draft。本轮仅进行 pilot。未运行正式 baseline，未对题面或验收器进行事后修改。
 - 模型为 DeepSeek 官方 API 的 deepseek-flash。配置标注 DeepSeek-V4.1-Flash-1017，服务端快照未经原始事件独立确认。使用 dsh 0.3.0-rc.1、high 推理、600 秒预算、最多 5 个任务同时运行。工具每次使用独立的离线容器。
 - 两轮配置哈希一致，均为 cbfbb69f2fb7d3acb8855f16bfbbe8e8dd29eccaa6e37b3aeceea3d47eacb7d0。比较使用原版 pilot。原版归档保留在原项目。
-- [逐题比较 CSV](../results/c-pilot/comparison.csv) 列出两版运行编号。根据加强版编号，在 evidence 目录下查阅 run.json、result.json、workspace 和 trace/dsh.raw.jsonl。12 份试跑与 36 份离线记录均已通过归档哈希检查。
-- [环境审计](../results/c-audit/environment_audit.csv) 未发现沙箱启动错误。[试跑汇总](../results/c-pilot/summary.json) 覆盖本地分支 29 题，另外 17 题不在本轮范围内。结论仅限 C 的 12 道题。
-
-### 离线复核
-
-在仓库根目录执行以下命令，无需密钥。
-
-~~~powershell
-py -3.13 -B tools/verify_evidence.py
-py -3.13 -B -m bench report --config experiments/dsh-flash-isolated.json --mode pilot --out results/c-pilot
-py -3.13 -B tools/audit_dsh_runs.py --config experiments/dsh-flash-isolated.json --out results/c-audit
-~~~
-
-试跑时使用了 py -3.13 -B -u tools/run_member_c.py pilot --workers 5。该命令在有记录时跳过已尝试的题目，在没有记录时会产生 API 费用。
+- [逐题比较 CSV](../results/previous/c-pilot/comparison.csv) 列出两版运行编号。根据加强版编号，在 evidence 目录下查阅 run.json、result.json、workspace 和 trace/dsh.raw.jsonl。12 份试跑与 36 份离线记录均已通过归档哈希检查。
+- [环境审计](../results/previous/c-audit/environment_audit.csv) 未发现沙箱启动错误。[试跑汇总](../results/previous/c-pilot/summary.json) 覆盖本地分支 29 题，另外 17 题不在本轮范围内。结论仅限 C 的 12 道题。
