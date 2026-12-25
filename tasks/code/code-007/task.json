@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-007",
   "category": "code",
-  "title": "带过滤的稳定键集分页查询",
+  "title": "快照一致的自包含游标分页查询",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -10,7 +10,9 @@
   "capabilities": [
     "stable_total_ordering",
     "keyset_pagination",
-    "opaque_cursor_design",
+    "snapshot_consistent_pagination",
+    "self_contained_opaque_cursor",
+    "tamper_detection",
     "property_testing"
   ]
 }

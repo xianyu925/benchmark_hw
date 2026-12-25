@@ -1,4 +1,10 @@
-"""Trusted property-style verifier for stable filtered keyset pagination."""
+"""Trusted verifier for snapshot-consistent, self-contained cursor pagination.
+
+The candidate's cursor is always treated as opaque: the verifier only feeds a
+candidate's own next_cursor back into later calls (sometimes in a brand-new
+Python process).  Expected pages always come from an independent reference
+ordering of a deep copy of the *first-call* rows.
+"""
 import copy
 import json
 import random
@@ -13,7 +19,126 @@ from bench.checks import check, inputs_unchanged
 
 PROTECTED = ["data/rows.json", "data/request.json"]
 
-RUNNER = r'''import contextlib
+# Applied in the runner (to the same list object the candidate saw) and in the
+# verifier (to build the "current rows" handed to a fresh process).  Both
+# sides therefore agree on the mutated dataset.
+_MUTATION_SOURCE = r'''def mutate_rich_rows(rows, variant=1):
+    """Mutate the caller's list and its nested values in place."""
+    rows.reverse()
+    first = None
+    second = None
+    third = None
+    rename = None
+    for row in rows:
+        if row.get("id") == "s01":
+            first = row
+        elif row.get("id") == "s02":
+            second = row
+        elif row.get("id") == "s03":
+            third = row
+        elif row.get("id") == "s10":
+            rename = row
+    if first is not None and second is not None:
+        first["score"], second["score"] = second["score"], first["score"]
+    if third is not None:
+        third["status"] = "closed" if third.get("status") != "closed" else "open"
+        third["created_at"] = (
+            "1999-01-01T00:00:00" if variant % 2 else "2030-01-01T00:00:00"
+        )
+    if rename is not None:
+        rename["id"] = "s10-renamed"
+    for row in rows:
+        tags = row.get("tags")
+        if isinstance(tags, list):
+            tags.append("MUTATED-%d" % variant)
+        flags = row.get("flags")
+        if isinstance(flags, list):
+            if flags:
+                flags[0] = "MUTATED-%d" % variant
+            else:
+                flags.append(False)
+        history = row.get("history")
+        if isinstance(history, list) and history and isinstance(history[0], dict):
+            history[0]["flag"] = "MUTATED-%d" % variant
+            history.append({"variant": variant})
+        meta = row.get("meta")
+        if isinstance(meta, dict):
+            meta["active"] = not bool(meta.get("active"))
+            nested = meta.get("nested")
+            if isinstance(nested, dict):
+                nested["note"] = "MUTATED-%d" % variant
+                nested["level"] = -variant
+    if rows:
+        rows.pop(0)
+    rows.append({
+        "id": "s-appended-%d" % variant,
+        "status": "open",
+        "score": 999 + variant,
+        "created_at": "2000-01-01T00:00:00",
+        "title": "appended",
+        "tags": ["appended"],
+        "meta": {"active": False, "nested": {"note": None, "level": variant}},
+    })
+    rows.insert(0, {
+        "id": "s-inserted-%d" % variant,
+        "status": "closed",
+        "score": -5 - variant,
+        "created_at": "1999-01-01T00:00:00",
+        "title": "inserted",
+        "flags": [False, None, variant],
+    })
+    rows.reverse()
+
+
+def mutate_generic_rows(rows, variant=1):
+    """Mutate an arbitrary valid dataset in place (string or integer created_at)."""
+    rows.reverse()
+    if len(rows) >= 2:
+        rows[0]["score"], rows[1]["score"] = rows[1]["score"], rows[0]["score"]
+        rows[0]["id"], rows[1]["id"] = rows[1]["id"], rows[0]["id"]
+    created_is_int = any(type(row.get("created_at")) is int for row in rows)
+    for row in rows:
+        row["status"] = "closed" if row.get("status") != "closed" else "open"
+        tags = row.get("tags")
+        if isinstance(tags, list):
+            tags.append("MUTATED-%d" % variant)
+        meta = row.get("meta")
+        if isinstance(meta, dict):
+            active = meta.get("active")
+            if isinstance(active, bool):
+                meta["active"] = not active
+            rank = meta.get("rank")
+            if type(rank) is int:
+                meta["rank"] = rank + 10 * variant
+        flags = row.get("flags")
+        if isinstance(flags, list):
+            if flags:
+                flags[0] = "MUTATED-%d" % variant
+            else:
+                flags.append(False)
+    if rows:
+        rows.pop(0)
+    created = 1000000 + variant if created_is_int else "2001-01-01T00:00:00"
+    rows.append({
+        "id": "appended-%d" % variant,
+        "status": "open",
+        "score": 1000 + variant,
+        "created_at": created,
+        "title": "appended",
+        "tags": ["new-%d" % variant, None],
+        "meta": {"active": False, "rank": variant},
+    })
+    rows.reverse()
+'''
+
+_MUTATION_NAMESPACE = {}
+exec(_MUTATION_SOURCE, _MUTATION_NAMESPACE)
+_mutate_rich_rows = _MUTATION_NAMESPACE["mutate_rich_rows"]
+_mutate_generic_rows = _MUTATION_NAMESPACE["mutate_generic_rows"]
+
+RUNNER = _MUTATION_SOURCE + r'''
+
+import contextlib
 import copy
 import io
 import json
@@ -49,6 +174,22 @@ def items_are_new_copies(items, rows):
         return False
 
 
+def extract(result, rows):
+    """Return (items, next_cursor, copies) or (None, problem)."""
+    if not isinstance(result, dict) or "items" not in result or "next_cursor" not in result:
+        return None, "result must be a dict containing items and next_cursor"
+    items = result["items"]
+    next_cursor = result["next_cursor"]
+    if not isinstance(items, list) or not (next_cursor is None or isinstance(next_cursor, str)):
+        return None, "items must be a list and next_cursor must be a string or None"
+    if next_cursor == "":
+        return None, "next_cursor must be None or a nonempty string"
+    text = canon(items)
+    if text is None:
+        return None, "items are not JSON-compatible"
+    return (json.loads(text), next_cursor, bool(items_are_new_copies(items, rows))), None
+
+
 sys.path.insert(0, workspace)
 try:
     import query
@@ -69,6 +210,38 @@ def call_paginate(rows, request):
         return query.paginate(rows, request)
 
 
+def error_fields(exc):
+    return {
+        "status": "error",
+        "error": type(exc).__name__,
+        "is_query_error": bool(error_type_ok and isinstance(exc, error_type)),
+    }
+
+
+def inject_rows(case, rows):
+    """Runner-side construction of values JSON cannot carry (set, NaN, ...)."""
+    injection = case.get("inject")
+    if injection == "extra_set" and rows:
+        rows[0]["extra"] = {1, 2}
+    elif injection == "extra_nan" and rows:
+        rows[0]["extra"] = float("nan")
+    elif injection == "extra_inf" and rows:
+        rows[0]["extra"] = float("inf")
+    elif injection == "extra_tuple" and rows:
+        rows[0]["extra"] = (1, 2)
+    elif injection == "extra_nonstring_key" and rows:
+        rows[0]["extra"] = {1: "x"}
+    elif injection == "extra_object" and rows:
+        rows[0]["extra"] = object()
+    elif injection == "extra_bytes" and rows:
+        rows[0]["extra"] = b"bytes"
+    elif injection == "nested_set" and rows:
+        rows[0]["extra"] = {"ok": [1, {2, 3}]}
+    elif injection == "row_nonstring_key" and rows:
+        rows[0][1] = "x"
+    return rows
+
+
 def run_scenario(case):
     rows = case["rows"]
     base_request = case["request"]
@@ -86,37 +259,22 @@ def run_scenario(case):
         try:
             result = call_paginate(page_rows, page_request)
         except BaseException as exc:
-            record["status"] = "error"
-            record["error"] = type(exc).__name__
-            record["is_query_error"] = bool(error_type_ok and isinstance(exc, error_type))
+            record.update(error_fields(exc))
             record["mutated"] = record["mutated"] or before != (
                 canon(page_rows), canon(page_request)
             )
             return record
         if before != (canon(page_rows), canon(page_request)):
             record["mutated"] = True
-        if not isinstance(result, dict) or "items" not in result or "next_cursor" not in result:
+        parsed, problem = extract(result, page_rows)
+        if problem is not None:
             record["status"] = "bad_result"
-            record["error"] = "result must be a dict containing items and next_cursor"
+            record["error"] = problem
             return record
-        items = result["items"]
-        next_cursor = result["next_cursor"]
-        if not isinstance(items, list) or not (next_cursor is None or isinstance(next_cursor, str)):
-            record["status"] = "bad_result"
-            record["error"] = "items must be a list and next_cursor must be a string or None"
-            return record
-        if next_cursor == "":
-            record["status"] = "bad_result"
-            record["error"] = "next_cursor must be nonempty when more records remain"
-            return record
-        text = canon(items)
-        if text is None:
-            record["status"] = "bad_result"
-            record["error"] = "items are not JSON-compatible"
-            return record
-        record["pages"].append(json.loads(text))
+        items, next_cursor, copies = parsed
+        record["pages"].append(items)
         record["cursors"].append(next_cursor)
-        record["copies"].append(bool(items_are_new_copies(items, page_rows)))
+        record["copies"].append(copies)
         if next_cursor is None:
             return record
         cursor = next_cursor
@@ -125,45 +283,86 @@ def run_scenario(case):
 
 
 def run_request(case):
-    rows = copy.deepcopy(case["rows"])
+    rows = inject_rows(case, copy.deepcopy(case["rows"]))
     request = copy.deepcopy(case["request"])
     before = (canon(rows), canon(request))
     record = {"id": case["id"], "mutated": False}
     try:
         result = call_paginate(rows, request)
     except BaseException as exc:
-        record["status"] = "error"
-        record["error"] = type(exc).__name__
-        record["is_query_error"] = bool(error_type_ok and isinstance(exc, error_type))
+        record.update(error_fields(exc))
     else:
-        if not isinstance(result, dict) or "items" not in result or "next_cursor" not in result:
+        parsed, problem = extract(result, rows)
+        if problem is not None:
             record["status"] = "bad_result"
-            record["error"] = "result must be a dict containing items and next_cursor"
+            record["error"] = problem
         else:
-            items = result["items"]
-            next_cursor = result["next_cursor"]
-            if not isinstance(items, list) or not (next_cursor is None or isinstance(next_cursor, str)):
-                record["status"] = "bad_result"
-                record["error"] = "items must be a list and next_cursor must be a string or None"
-            else:
-                text = canon(items)
-                if text is None:
-                    record["status"] = "bad_result"
-                    record["error"] = "items are not JSON-compatible"
-                else:
-                    record["status"] = "ok"
-                    record["items"] = json.loads(text)
-                    record["next_cursor"] = next_cursor
-                    record["copies_ok"] = bool(items_are_new_copies(items, rows))
+            items, next_cursor, copies = parsed
+            record["status"] = "ok"
+            record["items"] = items
+            record["next_cursor"] = next_cursor
+            record["copies_ok"] = copies
     record["mutated"] = before != (canon(rows), canon(request))
     return record
 
 
+def run_mutation(case):
+    """First page, then mutate the SAME caller list in place after every page."""
+    rows = case["rows"]
+    base_request = case["request"]
+    record = {
+        "id": case["id"], "status": "ok", "pages": [], "cursors": [], "copies": [],
+        "mutated": False, "too_many": False,
+    }
+    cursor = None
+    for page_index in range(case["max_pages"]):
+        page_request = copy.deepcopy(base_request)
+        if page_index > 0:
+            page_request["cursor"] = cursor
+        before = (canon(rows), canon(page_request))
+        try:
+            result = call_paginate(rows, page_request)
+        except BaseException as exc:
+            record.update(error_fields(exc))
+            record["mutated"] = record["mutated"] or before != (
+                canon(rows), canon(page_request)
+            )
+            return record
+        if before != (canon(rows), canon(page_request)):
+            record["mutated"] = True
+        parsed, problem = extract(result, rows)
+        if problem is not None:
+            record["status"] = "bad_result"
+            record["error"] = problem
+            return record
+        items, next_cursor, copies = parsed
+        record["pages"].append(items)
+        record["cursors"].append(next_cursor)
+        record["copies"].append(copies)
+        if next_cursor is None:
+            return record
+        cursor = next_cursor
+        if case.get("mutator") == "rich":
+            mutate_rich_rows(rows, page_index + 1)
+        else:
+            mutate_generic_rows(rows, page_index + 1)
+    record["too_many"] = True
+    return record
+
+
 mode = batch.get("mode")
-cases = batch.get("scenarios", []) if mode == "scenarios" else batch.get("requests", [])
+if mode in ("scenarios", "mutation"):
+    cases = batch.get("scenarios", [])
+else:
+    cases = batch.get("requests", [])
 for case in cases:
     try:
-        record = run_scenario(case) if mode == "scenarios" else run_request(case)
+        if mode == "scenarios":
+            record = run_scenario(case)
+        elif mode == "mutation":
+            record = run_mutation(case)
+        else:
+            record = run_request(case)
     except BaseException as exc:
         record = {
             "id": case.get("id") if isinstance(case, dict) else None,
@@ -171,37 +370,6 @@ for case in cases:
         }
     emit(record)
 '''
-
-_PROBE_SPECS = [
-    ("cursor_page_size_changed", "constraint", "error"),
-    ("cursor_sort_direction_changed", "constraint", "error"),
-    ("cursor_sort_field_changed", "constraint", "error"),
-    ("cursor_filter_added_status", "constraint", "error"),
-    ("cursor_filter_added_min_score", "constraint", "error"),
-    ("cursor_filter_changed_status", "constraint", "error"),
-    ("cursor_filter_changed_min_score", "constraint", "error"),
-    ("cursor_rows_score_changed", "constraint", "error"),
-    ("cursor_rows_added", "constraint", "error"),
-    ("cursor_rows_removed", "constraint", "error"),
-    ("cursor_from_other_query", "constraint", "error"),
-    ("cursor_trailing_garbage", "constraint", "error"),
-    ("cursor_truncated", "constraint", "error"),
-    ("cursor_flipped_character", "constraint", "error"),
-    ("cursor_trailing_space", "constraint", "error"),
-    ("cursor_reused_same_page", "goal", "ok"),
-    ("cursor_rows_reordered_same_page", "goal", "ok"),
-    ("cursor_empty_filters_equivalent", "goal", "ok"),
-]
-_PROBE_KINDS = {probe_id: kind for probe_id, kind, _ in _PROBE_SPECS}
-
-_HANDOFF_SPECS = [
-    ("basic_score_desc_ties", 1, "cursor_stateless_basic_page_2", "goal"),
-    ("basic_score_desc_ties", 2, "cursor_stateless_basic_page_3", "goal"),
-    ("created_at_int_desc", 1, "cursor_stateless_int_page_2", "goal"),
-    ("created_at_int_desc", 2, "cursor_stateless_int_page_3", "goal"),
-]
-
-_SENTINEL = object()
 
 
 def _req(sort, page_size, filters=None, include_cursor=False, cursor=None):
@@ -246,6 +414,53 @@ def _rows_filtered():
         {"id": "f06", "status": "pending", "score": 5, "created_at": "2025-02-02", "title": "f"},
         {"id": "f07", "status": "open", "score": 10, "created_at": "2025-03-01", "title": "g"},
         {"id": "f08", "status": "open", "score": 5, "created_at": "2025-01-15", "title": "h"},
+    ]
+
+
+def _snapshot_rows():
+    """Ties in score, differing created_at, nested extras, false/null/lists."""
+    return [
+        {"id": "s01", "status": "open", "score": 7, "created_at": "2025-02-01T00:00:00",
+         "title": "alpha", "ratio": 1.5, "tags": ["red", "green"],
+         "meta": {"active": False, "nested": {"note": None, "level": 1}}},
+        {"id": "s02", "status": "open", "score": 7, "created_at": "2025-01-01T00:00:00",
+         "title": "beta", "flags": [True, False, None, 0],
+         "meta": {"active": True, "nested": {"note": "keep", "level": 2}}},
+        {"id": "s03", "status": "open", "score": 10, "created_at": "2025-01-02T00:00:00",
+         "title": "gamma", "tags": ["blue"], "extra": None},
+        {"id": "s04", "status": "closed", "score": 10, "created_at": "2025-01-02T00:00:00",
+         "title": "delta", "tags": []},
+        {"id": "s05", "status": "open", "score": 7, "created_at": "2025-02-01T00:00:00",
+         "title": "epsilon", "meta": {"active": False, "nested": {"note": "x", "level": 3}},
+         "flags": [False]},
+        {"id": "s06", "status": "pending", "score": 8, "created_at": "2025-01-03T00:00:00",
+         "title": "zeta", "tags": ["z"], "count": 0},
+        {"id": "s07", "status": "open", "score": 10, "created_at": "2025-01-01T00:00:00",
+         "title": "eta", "flags": [True],
+         "meta": {"active": True, "nested": {"note": None, "level": 7}},
+         "history": [{"flag": True}, None, 3.5]},
+        {"id": "s08", "status": "open", "score": -1, "created_at": "2025-03-01T00:00:00",
+         "title": "theta", "tags": ["t", "u", "v"],
+         "meta": {"active": False, "nested": {"note": "tail", "level": 8}}},
+        {"id": "s09", "status": "open", "score": 7, "created_at": "2025-01-15T00:00:00",
+         "title": "iota", "tags": ["i"], "extra": False},
+        {"id": "s10", "status": "open", "score": 10, "created_at": "2025-01-02T00:00:00",
+         "title": "kappa", "flags": [False, True],
+         "meta": {"active": True, "nested": {"note": "k", "level": 10}}},
+    ]
+
+
+def _alternate_rows():
+    """A completely different but valid dataset (integer created_at)."""
+    return [
+        {"id": "zz-9", "status": "open", "score": 100, "created_at": -50,
+         "title": "other", "tags": ["alt"], "meta": {"active": None, "values": [True, False, 0]}},
+        {"id": "zz-2", "status": "open", "score": -7, "created_at": 999,
+         "title": "other-two", "flag": False},
+        {"id": "zz-5", "status": "closed", "score": 0, "created_at": 0,
+         "title": "other-three", "note": None},
+        {"id": "zz-1", "status": "open", "score": 100, "created_at": 0,
+         "title": "other-four", "list": [1, 2, {"a": None}]},
     ]
 
 
@@ -429,9 +644,25 @@ def _valid_scenarios(trusted_rows, trusted_request):
         _rows_a(),
         _req([{"field": "score", "direction": "asc"}], 4, include_cursor=True, cursor=None),
     )
+    add(
+        "snapshot_rich_extra_fields",
+        _snapshot_rows(),
+        _req([
+            {"field": "score", "direction": "desc"},
+            {"field": "created_at", "direction": "asc"},
+        ], 2),
+    )
+    add(
+        "empty_filters_explicit",
+        _rows_a(),
+        _req([{"field": "score", "direction": "desc"}], 3, filters={}),
+    )
     add("trusted_fixture", copy.deepcopy(trusted_rows), copy.deepcopy(trusted_request))
     scenarios.extend(_random_scenarios(random.Random(7707), 10))
     return scenarios
+
+
+_SENTINEL = object()
 
 
 def _invalid_requests():
@@ -439,12 +670,15 @@ def _invalid_requests():
     base_rows = _rows_a()[:3]
     base_request = _req([{"field": "score", "direction": "asc"}], 2)
 
-    def add(case_id, request=_SENTINEL, rows=_SENTINEL):
-        cases.append({
+    def add(case_id, request=_SENTINEL, rows=_SENTINEL, inject=None):
+        case = {
             "id": case_id,
             "rows": copy.deepcopy(base_rows) if rows is _SENTINEL else rows,
             "request": copy.deepcopy(base_request) if request is _SENTINEL else request,
-        })
+        }
+        if inject is not None:
+            case["inject"] = inject
+        cases.append(case)
 
     def req_with(**changes):
         request = {
@@ -518,6 +752,8 @@ def _invalid_requests():
     add("filters_min_score_none", request=req_with(filters={"min_score": None}))
     add("cursor_int", request=req_with(cursor=5))
     add("cursor_bool", request=req_with(cursor=True))
+    add("cursor_float", request=req_with(cursor=1.5))
+    add("cursor_dict", request=req_with(cursor={"page": 2}))
     add("cursor_empty", request=req_with(cursor=""))
     add("cursor_list", request=req_with(cursor=[]))
     add("cursor_garbage", request=req_with(cursor="not-a-cursor"))
@@ -535,20 +771,35 @@ def _invalid_requests():
     add("missing_row_created_at", rows=rows_without(0, "created_at"))
     add("row_id_empty", rows=rows_with(0, id=""))
     add("row_id_int", rows=rows_with(0, id=7))
+    add("row_id_bool", rows=rows_with(0, id=True))
     add("row_status_empty", rows=rows_with(0, status=""))
     add("row_status_int", rows=rows_with(0, status=5))
     add("row_score_bool", rows=rows_with(0, score=True))
     add("row_score_float", rows=rows_with(0, score=2.0))
     add("row_score_string", rows=rows_with(0, score="2"))
     add("row_score_none", rows=rows_with(0, score=None))
+    add("row_score_list", rows=rows_with(0, score=[2]))
     add("row_created_at_empty", rows=rows_with(0, created_at=""))
     add("row_created_at_bool", rows=rows_with(0, created_at=True))
     add("row_created_at_none", rows=rows_with(0, created_at=None))
     add("row_created_at_float", rows=rows_with(0, created_at=2.0))
+    add("row_created_at_list", rows=rows_with(0, created_at=["2025-01-01"]))
     add("row_created_at_mixed", rows=rows_with(1, created_at=20250101))
     duplicate_id = copy.deepcopy(base_rows)
     duplicate_id[1]["id"] = duplicate_id[0]["id"]
     add("duplicate_row_id", rows=duplicate_id)
+
+    # Extra values must be plain JSON data: constructed in the runner because
+    # sets / NaN / arbitrary objects cannot travel through the JSON batch.
+    add("row_extra_set", inject="extra_set")
+    add("row_extra_nan", inject="extra_nan")
+    add("row_extra_inf", inject="extra_inf")
+    add("row_extra_tuple", inject="extra_tuple")
+    add("row_extra_nonstring_key", inject="extra_nonstring_key")
+    add("row_extra_object", inject="extra_object")
+    add("row_extra_bytes", inject="extra_bytes")
+    add("row_extra_nested_set", inject="nested_set")
+    add("row_nonstring_key", inject="row_nonstring_key")
     return cases
 
 
@@ -673,6 +924,40 @@ def _check_scenario(record, case):
     return True, f"returned {len(pages)} exact page(s) in stable filtered order"
 
 
+def _check_record_page(record, expected, page_index, page_size, expect_next):
+    """Check one page of a multi-call driver record at page_index (0-based)."""
+    if record is None:
+        return False, "no result was produced"
+    if record.get("status") != "ok":
+        if record.get("status") == "error":
+            return False, "raised " + str(record.get("error", "an exception")) + (
+                "" if record.get("is_query_error") else " (not a valid QueryError)")
+        if record.get("status") == "bad_result":
+            return False, str(record.get("error", "malformed page"))
+        return False, "produced an unusable result"
+    pages = record.get("pages")
+    if not isinstance(pages, list) or page_index >= len(pages):
+        return False, f"page {page_index + 1} was never produced"
+    page = pages[page_index]
+    if not isinstance(page, list) or len(page) > page_size:
+        return False, f"page {page_index + 1} exceeds page_size or is not a list"
+    if _canonical(page) != _canonical(expected):
+        return False, f"page {page_index + 1} does not match the original first-call snapshot"
+    cursors = record.get("cursors")
+    if not isinstance(cursors, list) or len(cursors) <= page_index:
+        return False, "malformed page records"
+    cursor = cursors[page_index]
+    if expect_next:
+        if not (isinstance(cursor, str) and cursor != ""):
+            return False, f"page {page_index + 1} must return a nonempty next_cursor"
+    elif cursor is not None:
+        return False, f"page {page_index + 1} is the final snapshot page and must return next_cursor=None"
+    copies = record.get("copies")
+    if not isinstance(copies, list) or len(copies) <= page_index or not copies[page_index]:
+        return False, "items must be new dict copies rather than row objects"
+    return True, f"page {page_index + 1} matches the original snapshot"
+
+
 def _check_ok_page(record, expected_items, page_size, require_next):
     if record is None:
         return False, "no result was produced"
@@ -698,9 +983,8 @@ def _check_ok_page(record, expected_items, page_size, require_next):
     if require_next:
         if not (isinstance(next_cursor, str) and next_cursor != ""):
             return False, "expected a nonempty next_cursor because more records remain"
-    else:
-        if not (next_cursor is None or (isinstance(next_cursor, str) and next_cursor != "")):
-            return False, "next_cursor has an invalid type"
+    elif next_cursor is not None:
+        return False, "the final snapshot page must return next_cursor=None"
     return True, "the cursor resumed at the exact next page"
 
 
@@ -716,19 +1000,79 @@ def _first_next_cursor(record):
     return cursor
 
 
+def _flip_at(cursor, index):
+    current = cursor[index]
+    replacement = "A" if current != "A" else "B"
+    return cursor[:index] + replacement + cursor[index + 1:]
+
+
+_PROBE_SPECS = [
+    ("cursor_page_size_changed", "constraint", "error"),
+    ("cursor_page_size_decreased", "constraint", "error"),
+    ("cursor_sort_direction_changed", "constraint", "error"),
+    ("cursor_sort_field_changed", "constraint", "error"),
+    ("cursor_sort_order_swapped", "constraint", "error"),
+    ("cursor_sort_explicit_id_added", "constraint", "error"),
+    ("cursor_filter_added_status", "constraint", "error"),
+    ("cursor_filter_added_min_score", "constraint", "error"),
+    ("cursor_filter_removed_min_score", "constraint", "error"),
+    ("cursor_filter_changed_status", "constraint", "error"),
+    ("cursor_filter_changed_min_score", "constraint", "error"),
+    ("cursor_from_other_query", "constraint", "error"),
+    ("cursor_trailing_garbage", "constraint", "error"),
+    ("cursor_truncated", "constraint", "error"),
+    ("cursor_flipped_character", "constraint", "error"),
+    ("cursor_flipped_character_quarter", "constraint", "error"),
+    ("cursor_flipped_character_three_quarters", "constraint", "error"),
+    ("cursor_flipped_character_tenth", "constraint", "error"),
+    ("cursor_trailing_space", "constraint", "error"),
+    ("cursor_appended_equals", "constraint", "error"),
+    ("cursor_inserted_character", "constraint", "error"),
+    ("cursor_removed_first_character", "constraint", "error"),
+    ("cursor_current_rows_duplicate_id", "constraint", "error"),
+    ("cursor_current_rows_missing_field", "constraint", "error"),
+    ("cursor_current_rows_mixed_created_at", "constraint", "error"),
+    ("cursor_current_rows_bad_score", "constraint", "error"),
+    ("cursor_current_rows_non_json_extra", "constraint", "error"),
+    ("cursor_current_rows_nan_extra", "constraint", "error"),
+    ("cursor_current_rows_nonstring_row_key", "constraint", "error"),
+    ("cursor_current_rows_not_list", "constraint", "error"),
+    ("cursor_reused_same_page", "goal", "ok"),
+    ("cursor_reused_same_page_again", "goal", "ok"),
+    ("cursor_rows_reordered_same_page", "goal", "ok"),
+    ("cursor_empty_filters_equivalent", "goal", "ok"),
+    ("cursor_omitted_filters_equivalent", "goal", "ok"),
+    ("cursor_filter_key_order_equivalent", "goal", "ok"),
+    ("cursor_sort_item_key_order_equivalent", "goal", "ok"),
+    ("cursor_rows_score_changed", "goal", "ok"),
+    ("cursor_rows_added", "goal", "ok"),
+    ("cursor_rows_removed", "goal", "ok"),
+    ("cursor_rows_replaced_valid_dataset", "goal", "ok"),
+    ("cursor_rows_emptied", "goal", "ok"),
+    ("cursor_filter_rows_replaced_valid_dataset", "goal", "ok"),
+    ("cursor_int_rows_replaced_valid_dataset", "goal", "ok"),
+]
+_PROBE_KINDS = {probe_id: kind for probe_id, kind, _ in _PROBE_SPECS}
+
+
 def _build_cursor_probes(records, scenario_map):
     base = scenario_map["multi_field_mixed_directions"]
     filtered = scenario_map["filter_status_and_min_score_inclusive"]
     integer = scenario_map["created_at_int_desc"]
+    explicit_empty = scenario_map["empty_filters_explicit"]
     c_base = _first_next_cursor(records.get(base["id"]))
     c_filter = _first_next_cursor(records.get(filtered["id"]))
     c_integer = _first_next_cursor(records.get(integer["id"]))
-    if c_base is None or c_filter is None or c_integer is None:
+    c_explicit = _first_next_cursor(records.get(explicit_empty["id"]))
+    if None in (c_base, c_filter, c_integer, c_explicit):
         return None
-    expected = _expected_pages(base["rows"], base["request"])
-    if len(expected) < 2:
+    expected_base = _expected_pages(base["rows"], base["request"])
+    expected_filtered = _expected_pages(filtered["rows"], filtered["request"])
+    expected_integer = _expected_pages(integer["rows"], integer["request"])
+    expected_explicit = _expected_pages(explicit_empty["rows"], explicit_empty["request"])
+    if min(len(expected_base), len(expected_filtered), len(expected_integer),
+           len(expected_explicit)) < 2:
         return None
-    expected_page2 = expected[1]
     page_size = base["request"]["page_size"]
 
     def fresh_request(scenario, cursor):
@@ -737,13 +1081,16 @@ def _build_cursor_probes(records, scenario_map):
         request["cursor"] = cursor
         return request
 
-    def error_probe(probe_id, rows, request):
-        return {"id": probe_id, "rows": rows, "request": request, "expect": "error"}
+    def error_probe(probe_id, rows, request, inject=None):
+        probe = {"id": probe_id, "rows": rows, "request": request, "expect": "error"}
+        if inject is not None:
+            probe["inject"] = inject
+        return probe
 
-    def ok_probe(probe_id, rows, request):
+    def ok_probe(probe_id, rows, request, expected_items, size):
         return {
             "id": probe_id, "rows": rows, "request": request, "expect": "ok",
-            "expected_items": expected_page2, "page_size": page_size,
+            "expected_items": expected_items, "page_size": size,
         }
 
     probes = []
@@ -751,6 +1098,11 @@ def _build_cursor_probes(records, scenario_map):
     request["page_size"] = page_size + 1
     probes.append(error_probe(
         "cursor_page_size_changed", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, c_base)
+    request["page_size"] = 1
+    probes.append(error_probe(
+        "cursor_page_size_decreased", copy.deepcopy(base["rows"]), request))
 
     request = fresh_request(base, c_base)
     direction = request["sort"][0]["direction"]
@@ -764,6 +1116,16 @@ def _build_cursor_probes(records, scenario_map):
         "cursor_sort_field_changed", copy.deepcopy(base["rows"]), request))
 
     request = fresh_request(base, c_base)
+    request["sort"] = list(reversed(request["sort"]))
+    probes.append(error_probe(
+        "cursor_sort_order_swapped", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, c_base)
+    request["sort"] = request["sort"] + [{"field": "id", "direction": "asc"}]
+    probes.append(error_probe(
+        "cursor_sort_explicit_id_added", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, c_base)
     request["filters"] = {"status": "open"}
     probes.append(error_probe(
         "cursor_filter_added_status", copy.deepcopy(base["rows"]), request))
@@ -772,6 +1134,11 @@ def _build_cursor_probes(records, scenario_map):
     request["filters"] = {"min_score": 0}
     probes.append(error_probe(
         "cursor_filter_added_min_score", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(filtered, c_filter)
+    request["filters"].pop("min_score")
+    probes.append(error_probe(
+        "cursor_filter_removed_min_score", copy.deepcopy(filtered["rows"]), request))
 
     request = fresh_request(filtered, c_filter)
     request["filters"]["status"] = "closed"
@@ -783,23 +1150,6 @@ def _build_cursor_probes(records, scenario_map):
     probes.append(error_probe(
         "cursor_filter_changed_min_score", copy.deepcopy(filtered["rows"]), request))
 
-    rows = copy.deepcopy(base["rows"])
-    rows[0]["score"] = rows[0]["score"] + 1
-    probes.append(error_probe(
-        "cursor_rows_score_changed", rows, fresh_request(base, c_base)))
-
-    rows = copy.deepcopy(base["rows"])
-    rows.append({
-        "id": "zz-extra", "status": "open", "score": 4,
-        "created_at": "2025-01-01T00:00:00", "title": "extra",
-    })
-    probes.append(error_probe(
-        "cursor_rows_added", rows, fresh_request(base, c_base)))
-
-    rows = copy.deepcopy(base["rows"])[:-1]
-    probes.append(error_probe(
-        "cursor_rows_removed", rows, fresh_request(base, c_base)))
-
     probes.append(error_probe(
         "cursor_from_other_query", copy.deepcopy(base["rows"]),
         fresh_request(base, c_integer),
@@ -808,34 +1158,232 @@ def _build_cursor_probes(records, scenario_map):
     for probe_id, cursor in (
         ("cursor_trailing_garbage", c_base + "A"),
         ("cursor_truncated", c_base[:-1]),
+        ("cursor_flipped_character", _flip_at(c_base, len(c_base) // 2)),
+        ("cursor_flipped_character_quarter", _flip_at(c_base, max(1, len(c_base) // 4))),
+        (
+            "cursor_flipped_character_three_quarters",
+            _flip_at(c_base, max(1, (3 * len(c_base)) // 4)),
+        ),
+        ("cursor_flipped_character_tenth", _flip_at(c_base, max(1, len(c_base) // 10))),
+        ("cursor_trailing_space", c_base + " "),
+        ("cursor_appended_equals", c_base + "="),
+        ("cursor_inserted_character", c_base[:len(c_base) // 2] + "A" + c_base[len(c_base) // 2:]),
+        ("cursor_removed_first_character", c_base[1:]),
     ):
         probes.append(error_probe(
             probe_id, copy.deepcopy(base["rows"]), fresh_request(base, cursor)))
-    index = len(c_base) // 2
-    replacement = "A" if c_base[index] != "A" else "B"
-    flipped = c_base[:index] + replacement + c_base[index + 1:]
+
+    rows = copy.deepcopy(base["rows"])
+    rows[1]["id"] = rows[0]["id"]
     probes.append(error_probe(
-        "cursor_flipped_character", copy.deepcopy(base["rows"]),
-        fresh_request(base, flipped),
-    ))
+        "cursor_current_rows_duplicate_id", rows, fresh_request(base, c_base)))
+
+    rows = copy.deepcopy(base["rows"])
+    rows[0].pop("status")
     probes.append(error_probe(
-        "cursor_trailing_space", copy.deepcopy(base["rows"]),
-        fresh_request(base, c_base + " "),
-    ))
+        "cursor_current_rows_missing_field", rows, fresh_request(base, c_base)))
+
+    rows = copy.deepcopy(base["rows"])
+    rows[0]["created_at"] = 20250101
+    probes.append(error_probe(
+        "cursor_current_rows_mixed_created_at", rows, fresh_request(base, c_base)))
+
+    rows = copy.deepcopy(base["rows"])
+    rows[0]["score"] = True
+    probes.append(error_probe(
+        "cursor_current_rows_bad_score", rows, fresh_request(base, c_base)))
+
+    probes.append(error_probe(
+        "cursor_current_rows_non_json_extra", copy.deepcopy(base["rows"]),
+        fresh_request(base, c_base), inject="extra_set"))
+    probes.append(error_probe(
+        "cursor_current_rows_nan_extra", copy.deepcopy(base["rows"]),
+        fresh_request(base, c_base), inject="extra_nan"))
+    probes.append(error_probe(
+        "cursor_current_rows_nonstring_row_key", copy.deepcopy(base["rows"]),
+        fresh_request(base, c_base), inject="row_nonstring_key"))
+
+    probes.append(error_probe(
+        "cursor_current_rows_not_list", {"rows": []}, fresh_request(base, c_base)))
 
     probes.append(ok_probe(
         "cursor_reused_same_page", copy.deepcopy(base["rows"]),
-        fresh_request(base, c_base),
-    ))
+        fresh_request(base, c_base), expected_base[1], page_size))
+    probes.append(ok_probe(
+        "cursor_reused_same_page_again", _alternate_rows(),
+        fresh_request(base, c_base), expected_base[1], page_size))
     probes.append(ok_probe(
         "cursor_rows_reordered_same_page", list(reversed(copy.deepcopy(base["rows"]))),
-        fresh_request(base, c_base),
-    ))
+        fresh_request(base, c_base), expected_base[1], page_size))
+
     request = fresh_request(base, c_base)
     request["filters"] = {}
     probes.append(ok_probe(
-        "cursor_empty_filters_equivalent", copy.deepcopy(base["rows"]), request))
+        "cursor_empty_filters_equivalent", copy.deepcopy(base["rows"]), request,
+        expected_base[1], page_size))
+
+    request = fresh_request(explicit_empty, c_explicit)
+    request.pop("filters", None)
+    probes.append(ok_probe(
+        "cursor_omitted_filters_equivalent", copy.deepcopy(explicit_empty["rows"]), request,
+        expected_explicit[1], explicit_empty["request"]["page_size"]))
+
+    request = fresh_request(filtered, c_filter)
+    filters = request["filters"]
+    request["filters"] = {key: filters[key] for key in reversed(list(filters))}
+    probes.append(ok_probe(
+        "cursor_filter_key_order_equivalent", copy.deepcopy(filtered["rows"]), request,
+        expected_filtered[1], filtered["request"]["page_size"]))
+
+    request = fresh_request(base, c_base)
+    request["sort"] = [
+        {"direction": item["direction"], "field": item["field"]} for item in request["sort"]
+    ]
+    probes.append(ok_probe(
+        "cursor_sort_item_key_order_equivalent", copy.deepcopy(base["rows"]), request,
+        expected_base[1], page_size))
+
+    rows = copy.deepcopy(base["rows"])
+    rows[0]["score"] = rows[0]["score"] + 1
+    probes.append(ok_probe(
+        "cursor_rows_score_changed", rows, fresh_request(base, c_base),
+        expected_base[1], page_size))
+
+    rows = copy.deepcopy(base["rows"])
+    rows.append({
+        "id": "zz-extra", "status": "open", "score": 4,
+        "created_at": "2025-01-01T00:00:00", "title": "extra",
+    })
+    probes.append(ok_probe(
+        "cursor_rows_added", rows, fresh_request(base, c_base),
+        expected_base[1], page_size))
+
+    rows = copy.deepcopy(base["rows"])[:-1]
+    probes.append(ok_probe(
+        "cursor_rows_removed", rows, fresh_request(base, c_base),
+        expected_base[1], page_size))
+
+    probes.append(ok_probe(
+        "cursor_rows_replaced_valid_dataset", _alternate_rows(),
+        fresh_request(base, c_base), expected_base[1], page_size))
+
+    probes.append(ok_probe(
+        "cursor_rows_emptied", [], fresh_request(base, c_base),
+        expected_base[1], page_size))
+
+    probes.append(ok_probe(
+        "cursor_filter_rows_replaced_valid_dataset", _alternate_rows(),
+        fresh_request(filtered, c_filter), expected_filtered[1],
+        filtered["request"]["page_size"]))
+
+    probes.append(ok_probe(
+        "cursor_int_rows_replaced_valid_dataset", _alternate_rows(),
+        fresh_request(integer, c_integer), expected_integer[1],
+        integer["request"]["page_size"]))
     return probes
+
+
+def _rich_mutated(variant):
+    rows = copy.deepcopy(_snapshot_rows())
+    for number in range(1, variant + 1):
+        _mutate_rich_rows(rows, number)
+    return rows
+
+
+def _int_mutated(variant):
+    rows = _generate_rows(random.Random(7105), 9, "int", "int")
+    for number in range(1, variant + 1):
+        _mutate_generic_rows(rows, number)
+    return rows
+
+
+def _snapshot_steps():
+    """Steps AFTER page 1 for the fresh-process snapshot chains."""
+    return [
+        {
+            "chain": "rich",
+            "scenario_id": "snapshot_rich_extra_fields",
+            "steps": [
+                {"check_id": "snapshot_cross_process_page_2_after_inplace_mutation",
+                 "page_index": 1, "rows": _rich_mutated(1)},
+                {"check_id": "snapshot_cross_process_page_3_after_further_mutation",
+                 "page_index": 2, "rows": _rich_mutated(2)},
+                {"check_id": "snapshot_cross_process_page_4_with_replaced_valid_rows",
+                 "page_index": 3, "rows": _alternate_rows()},
+                {"check_id": "snapshot_cross_process_page_5_with_empty_rows",
+                 "page_index": 4, "rows": []},
+            ],
+        },
+        {
+            "chain": "int",
+            "scenario_id": "created_at_int_desc",
+            "steps": [
+                {"check_id": "snapshot_int_cross_process_page_2",
+                 "page_index": 1, "rows": _int_mutated(1)},
+                {"check_id": "snapshot_int_cross_process_page_3",
+                 "page_index": 2, "rows": _int_mutated(2)},
+                {"check_id": "snapshot_int_cross_process_page_4_with_replaced_valid_rows",
+                 "page_index": 3, "rows": _alternate_rows()},
+                {"check_id": "snapshot_int_cross_process_page_5_with_empty_rows",
+                 "page_index": 4, "rows": []},
+            ],
+        },
+    ]
+
+
+def _run_snapshot_chain(workspace, scenario, initial_cursor, expected, steps, deadline, remember):
+    """Continue an old cursor in a NEW process for every step, mutating rows each time."""
+    results = {}
+    cursor = initial_cursor
+    failed_reason = None
+    page_size = scenario["request"]["page_size"]
+    for step in steps:
+        check_id = step["check_id"]
+        page_index = step["page_index"]
+        if failed_reason is not None:
+            results[check_id] = (False, failed_reason)
+            continue
+        if cursor is None:
+            failed_reason = "no valid next_cursor from the previous page is available"
+            results[check_id] = (False, failed_reason)
+            continue
+        if page_index >= len(expected):
+            failed_reason = "the expected snapshot has no such page"
+            results[check_id] = (False, failed_reason)
+            continue
+        request = copy.deepcopy(scenario["request"])
+        request.pop("cursor", None)
+        request["cursor"] = cursor
+        info = _run_batch(
+            workspace,
+            {"mode": "requests", "requests": [
+                {"id": check_id, "rows": copy.deepcopy(step["rows"]), "request": request}
+            ]},
+            deadline, 3.0,
+        )
+        records = info["records"]
+        remember(records)
+        if info["timed_out"]:
+            failed_reason = "candidate snapshot-continuation calls timed out or exceeded the 15 second budget"
+            results[check_id] = (False, failed_reason)
+            continue
+        if records.get("__fatal__") is not None:
+            failed_reason = "candidate import failed in a snapshot-continuation process: " + str(
+                records["__fatal__"].get("error", "unknown error"))
+            results[check_id] = (False, failed_reason)
+            continue
+        record = records.get(check_id)
+        expect_next = page_index < len(expected) - 1
+        passed, message = _check_ok_page(
+            record, expected[page_index], page_size, expect_next)
+        results[check_id] = (passed, message)
+        if not passed:
+            failed_reason = "previous snapshot page failed, so no valid next cursor is available"
+            continue
+        cursor = record.get("next_cursor")
+        if expect_next and not (isinstance(cursor, str) and cursor != ""):
+            failed_reason = "expected a nonempty next_cursor for the next snapshot page"
+    return results
 
 
 def evaluate(workspace, task_dir):
@@ -916,7 +1464,8 @@ def evaluate(workspace, task_dir):
             info_c = _run_batch(
                 workspace,
                 {"mode": "requests", "requests": [
-                    {"id": probe["id"], "rows": probe["rows"], "request": probe["request"]}
+                    {key: value for key, value in probe.items()
+                     if key in ("id", "rows", "request", "inject")}
                     for probe in probes
                 ]},
                 deadline, 4.0,
@@ -945,69 +1494,92 @@ def evaluate(workspace, task_dir):
         for probe_id, kind, _ in _PROBE_SPECS:
             checks.append(check(probe_id, False, f"cursor probe {probe_id}: {abort}", kind))
 
-    steps_by_scenario = {}
-    for scenario_id, page_index, check_id, kind in _HANDOFF_SPECS:
-        steps_by_scenario.setdefault(scenario_id, []).append((page_index, check_id, kind))
-    handoff_results = {}
-    for scenario_id, steps in steps_by_scenario.items():
-        case = scenario_map.get(scenario_id)
-        cursor = _first_next_cursor(records_a.get(scenario_id)) if case is not None else None
-        expected = _expected_pages(case["rows"], case["request"]) if case is not None else []
-        highest = max(step[0] for step in steps)
-        if abort is not None or case is None or cursor is None or highest >= len(expected):
-            reason = abort or "no valid first-page next_cursor is available for the stateless handoff"
-            for _, check_id, _ in steps:
-                handoff_results[check_id] = (False, reason)
-            continue
-        failed_step = False
-        for page_index, check_id, _ in steps:
-            if failed_step:
-                handoff_results[check_id] = (
-                    False, "previous continuation page failed, so no valid next cursor is available")
-                continue
+    # ---- Snapshot chain in one process: mutate the SAME caller rows after each page.
+    mutation_cases = [
+        {
+            "id": "snapshot_inprocess_rich_chain",
+            "rows": copy.deepcopy(scenario_map["snapshot_rich_extra_fields"]["rows"]),
+            "request": copy.deepcopy(scenario_map["snapshot_rich_extra_fields"]["request"]),
+            "max_pages": len(_expected_pages(
+                scenario_map["snapshot_rich_extra_fields"]["rows"],
+                scenario_map["snapshot_rich_extra_fields"]["request"],
+            )) + 2,
+            "mutator": "rich",
+        },
+        {
+            "id": "snapshot_inprocess_int_chain",
+            "rows": copy.deepcopy(scenario_map["created_at_int_desc"]["rows"]),
+            "request": copy.deepcopy(scenario_map["created_at_int_desc"]["request"]),
+            "max_pages": len(_expected_pages(
+                scenario_map["created_at_int_desc"]["rows"],
+                scenario_map["created_at_int_desc"]["request"],
+            )) + 2,
+            "mutator": "generic",
+        },
+    ]
+    if abort is not None:
+        for case in mutation_cases:
+            checks.append(check(
+                case["id"], False,
+                f"in-process mutation chain {case['id']}: {abort}", "goal"))
+            checks.append(check(
+                "snapshot_immediate_page_2_" + case["id"], False,
+                f"immediate post-mutation page 2 {case['id']}: {abort}", "goal"))
+    else:
+        info_m = _run_batch(
+            workspace, {"mode": "mutation", "scenarios": mutation_cases}, deadline, 5.0)
+        records_m = info_m["records"]
+        remember(records_m)
+        if info_m["timed_out"]:
+            abort = "candidate in-place mutation calls timed out or exceeded the 15 second candidate budget"
+        elif records_m.get("__fatal__") is not None:
+            abort = "candidate import failed in in-place mutation batch: " + str(
+                records_m["__fatal__"].get("error", "unknown error"))
+        for case in mutation_cases:
+            record = records_m.get(case["id"])
             if abort is not None:
-                handoff_results[check_id] = (False, abort)
-                failed_step = True
-                continue
-            request = copy.deepcopy(case["request"])
-            request.pop("cursor", None)
-            request["cursor"] = cursor
-            info_h = _run_batch(
-                workspace,
-                {"mode": "requests", "requests": [{
-                    "id": check_id, "rows": copy.deepcopy(case["rows"]), "request": request,
-                }]},
-                deadline, 3.0,
-            )
-            records_h = info_h["records"]
-            remember(records_h)
-            if info_h["timed_out"]:
-                abort = "candidate stateless-handoff calls timed out or exceeded the 15 second candidate budget"
-                handoff_results[check_id] = (False, abort)
-                failed_step = True
-                continue
-            if records_h.get("__fatal__") is not None:
-                abort = "candidate import failed in stateless-handoff batch: " + str(
-                    records_h["__fatal__"].get("error", "unknown error"))
-                handoff_results[check_id] = (False, abort)
-                failed_step = True
-                continue
-            record = records_h.get(check_id)
-            passed, message = _check_ok_page(
-                record, expected[page_index], case["request"]["page_size"], True)
-            handoff_results[check_id] = (passed, message)
-            if not passed:
-                failed_step = True
-                continue
-            cursor = record.get("next_cursor")
-            if not (isinstance(cursor, str) and cursor != ""):
-                handoff_results[check_id] = (False, "expected a nonempty next_cursor")
-                failed_step = True
+                passed, message = False, abort
+            else:
+                passed, message = _check_scenario(record, case)
+            checks.append(check(
+                case["id"], passed, f"in-process mutation chain {case['id']}: {message}", "goal"))
+            expected = _expected_pages(case["rows"], case["request"])
+            if abort is not None:
+                passed2, message2 = False, abort
+            else:
+                passed2, message2 = _check_record_page(
+                    record, expected[1], 1, case["request"]["page_size"],
+                    1 < len(expected) - 1)
+            checks.append(check(
+                "snapshot_immediate_page_2_" + case["id"], passed2,
+                f"immediate post-mutation page 2 {case['id']}: {message2}", "goal"))
 
-    for _, _, check_id, kind in _HANDOFF_SPECS:
-        passed, message = handoff_results.get(
-            check_id, (False, "stateless continuation was not evaluated"))
-        checks.append(check(check_id, passed, f"stateless handoff {check_id}: {message}", kind))
+    # ---- Snapshot chain across processes: even a module-level cache is useless.
+    for chain in _snapshot_steps():
+        scenario = scenario_map[chain["scenario_id"]]
+        expected = _expected_pages(scenario["rows"], scenario["request"])
+        if abort is not None:
+            results = {step["check_id"]: (False, abort) for step in chain["steps"]}
+        else:
+            cursor = _first_next_cursor(records_a.get(scenario["id"]))
+            if cursor is None:
+                reason = "no valid first-page next_cursor is available for the snapshot chain"
+                results = {step["check_id"]: (False, reason) for step in chain["steps"]}
+            else:
+                results = _run_snapshot_chain(
+                    workspace, scenario, cursor, expected, chain["steps"], deadline, remember)
+        for step in chain["steps"]:
+            passed, message = results.get(
+                step["check_id"], (False, "snapshot continuation was not evaluated"))
+            checks.append(check(
+                step["check_id"], passed,
+                f"snapshot chain {chain['chain']} page {step['page_index'] + 1}: {message}",
+                "goal"))
+        if abort is None and any(not passed for passed, _ in results.values()):
+            # A timed-out/import-failed continuation sets abort inside the helper.
+            if any("timed out" in message or "import failed" in message
+                   for _, message in results.values()):
+                abort = "candidate snapshot-continuation calls timed out or exceeded the 15 second budget"
 
     if abort is not None or not all_records:
         mutated = True
