@@ -178,6 +178,8 @@ class FieldTests(unittest.TestCase):
                 def failed():
                     return [c["id"] for c in evaluate(w, t) if not c["passed"]]
 
+                for extra in (t / "reference").glob("*_expected.json"):
+                    shutil.copyfile(extra, w / extra.name.replace("_expected", "_result"))
                 other = cli.read_json(t / "reference/joint_expected.json")
                 cli.write_json(w / "joint_result.json", other)
                 self.assertEqual(failed(), ["field.format"])
@@ -208,3 +210,11 @@ class FieldTests(unittest.TestCase):
                         v[key][1][2][0] = False
                     cli.write_json(w / "joint_result.json", v)
                     self.assertTrue(any(c.startswith("joint.") for c in failed()))
+
+                cli.write_json(w / "joint_result.json", other)
+                ring = w / "ring_result.json"
+                if ring.exists():
+                    v = cli.read_json(ring)
+                    v["orbits"][0][2] += 1
+                    cli.write_json(ring, v)
+                    self.assertEqual(failed(), ["ring.orbits"])
