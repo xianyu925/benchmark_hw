@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-005",
   "category": "code",
-  "title": "传递依赖版本求解器",
+  "title": "传递依赖版本求解器：冲突约束与规范化最优解",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -11,6 +11,8 @@
     "constraint_satisfaction",
     "backtracking_search",
     "graph_cycles",
-    "input_validation"
+    "input_validation",
+    "conflict_constraints",
+    "lexicographic_optimization"
   ]
 }

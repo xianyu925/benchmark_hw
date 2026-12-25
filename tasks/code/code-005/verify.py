@@ -1,4 +1,13 @@
-"""Trusted property-based verifier for the transitive dependency resolver."""
+"""Trusted property-based verifier for the canonical dependency-version optimizer.
+
+The verifier never trusts an arbitrary feasible assignment.  For every
+satisfiable case it independently enumerates the finite assignment space and
+computes the unique canonical optimum (lexicographically largest vector over
+sorted package names, where "missing" is smaller than any version triple).
+The candidate's returned mapping must be legal AND exactly equal to that
+independent optimum.  Conflicts are validated across the whole registry and
+enforced as negative constraints.
+"""
 import copy
 import itertools
 import json
@@ -80,12 +89,24 @@ for case in json.loads(Path(cases_path).read_text(encoding="utf-8")):
 
 
 def _pkg(*entries):
+    """Build a version-entry list.
+
+    A string entry is a dependency-free version.  A tuple is
+    (version, dependencies[, conflicts]); falsy optional lists are omitted.
+    """
     result = []
     for entry in entries:
         if isinstance(entry, str):
             result.append({"version": entry})
-        else:
-            result.append({"version": entry[0], "dependencies": list(entry[1])})
+            continue
+        version = entry[0]
+        dependencies = entry[1] if len(entry) > 1 else []
+        item = {"version": version}
+        if dependencies:
+            item["dependencies"] = list(dependencies)
+        if len(entry) > 2 and entry[2]:
+            item["conflicts"] = list(entry[2])
+        result.append(item)
     return result
 
 
@@ -128,7 +149,7 @@ def _version_map(registry):
 
 
 def _solution_ok(registry, requirements, solution):
-    """Accept any assignment satisfying roots, dependencies, and exact closure."""
+    """Check root/dependency/conflict/closure invariants for one assignment."""
     if not isinstance(solution, dict):
         return False
     versions = _version_map(registry)
@@ -153,64 +174,119 @@ def _solution_ok(registry, requirements, solution):
         if name not in solution or name not in versions or solution[name] not in versions[name]:
             return False
         reachable.add(name)
-        for dependency_text in versions[name][solution[name]].get("dependencies", []):
+        entry = versions[name][solution[name]]
+        for dependency_text in entry.get("dependencies", []):
             dependency = _parse_constraint(dependency_text)
-            dependency_name = dependency[0]
-            if dependency_name not in solution or dependency_name not in versions:
+            target = dependency[0]
+            if target not in solution or target not in versions:
                 return False
-            if not _matches(_parse_version(solution[dependency_name]), dependency):
+            if not _matches(_parse_version(solution[target]), dependency):
                 return False
-            if dependency_name not in reachable:
-                stack.append(dependency_name)
-    return set(solution) == reachable
+            if target not in reachable:
+                stack.append(target)
+    if set(solution) != reachable:
+        return False
+    for name, selected in solution.items():
+        entry = versions[name][selected]
+        for conflict_text in entry.get("conflicts", []):
+            conflict = _parse_constraint(conflict_text)
+            target = conflict[0]
+            if target in solution and _matches(_parse_version(solution[target]), conflict):
+                return False
+    return True
 
 
-def _exists(registry, requirements):
-    """Independent finite-domain oracle: enumerate every package choice plus unselected."""
+def _optimum(registry, requirements):
+    """Independent exhaustive oracle for the canonical lexicographic optimum.
+
+    Enumerates the full finite assignment space (selected version or absent per
+    package), keeps only assignments satisfying roots, dependencies, conflicts
+    and exact reachability closure, then returns the lexicographically largest
+    vector (absent is smaller than any registered version).  Returns None when
+    no assignment is feasible.  This deliberately uses a different algorithm
+    from the reference solver's greedy prefix fixing + forward feasibility.
+    """
     names = sorted(registry)
-    roots = [_parse_constraint(text) for text in requirements]
     version_maps = _version_map(registry)
+    tuples = {
+        name: {version: _parse_version(version) for version in version_maps[name]}
+        for name in names
+    }
+    parsed_versions = {}
+    for name in names:
+        parsed_versions[name] = {}
+        for version, entry in version_maps[name].items():
+            parsed_versions[name][version] = (
+                [_parse_constraint(text) for text in entry.get("dependencies", [])],
+                [_parse_constraint(text) for text in entry.get("conflicts", [])],
+            )
+    roots = [_parse_constraint(text) for text in requirements]
     choices = [[None] + list(version_maps[name]) for name in names]
+    best_key = None
+    best = None
     for combination in itertools.product(*choices):
         assignment = {
-            name: selected for name, selected in zip(names, combination)
-            if selected is not None
+            name: version for name, version in zip(names, combination) if version is not None
         }
-        valid = True
+        feasible = True
         for constraint in roots:
-            name = constraint[0]
-            if name not in assignment:
-                valid = False
+            version = assignment.get(constraint[0])
+            if version is None or not _matches(tuples[constraint[0]][version], constraint):
+                feasible = False
                 break
-            if not _matches(_parse_version(assignment[name]), constraint):
-                valid = False
-                break
-        if not valid:
+        if not feasible:
             continue
-        for name, selected in assignment.items():
-            for dependency_text in version_maps[name][selected].get("dependencies", []):
-                dependency = _parse_constraint(dependency_text)
-                target = dependency[0]
-                if target not in assignment:
-                    valid = False
+        for name, version in assignment.items():
+            dependencies, conflicts = parsed_versions[name][version]
+            for dependency in dependencies:
+                target = assignment.get(dependency[0])
+                if target is None or not _matches(tuples[dependency[0]][target], dependency):
+                    feasible = False
                     break
-                if not _matches(_parse_version(assignment[target]), dependency):
-                    valid = False
-                    break
-            if not valid:
+            if not feasible:
                 break
-        if valid:
-            return True
-    return False
+            for conflict in conflicts:
+                target = assignment.get(conflict[0])
+                if target is not None and _matches(tuples[conflict[0]][target], conflict):
+                    feasible = False
+                    break
+            if not feasible:
+                break
+        if not feasible:
+            continue
+        reachable = set()
+        stack = [constraint[0] for constraint in roots]
+        while stack:
+            name = stack.pop()
+            if name in reachable:
+                continue
+            if name not in assignment:
+                feasible = False
+                break
+            reachable.add(name)
+            for dependency in parsed_versions[name][assignment[name]][0]:
+                if dependency[0] not in reachable:
+                    stack.append(dependency[0])
+        if not feasible or reachable != set(assignment):
+            continue
+        key = tuple(
+            (0,) if assignment.get(name) is None else (1,) + tuples[name][assignment[name]]
+            for name in names
+        )
+        if best_key is None or key > best_key:
+            best_key = key
+            best = dict(assignment)
+    return best
 
 
 def _explicit_valid_cases():
     return [
-        {"id": "empty_problem", "registry": {}, "requirements": []},
+        {"id": "empty_problem", "registry": {}, "requirements": [], "expected": {}},
         {
             "id": "numeric_version_ordering",
             "registry": {"alpha": _pkg("1.2.0", "1.10.0")},
             "requirements": ["alpha>1.2.0"],
+            "expected": {"alpha": "1.10.0"},
         },
         {
             "id": "downgrade_shared_for_root",
@@ -224,6 +300,7 @@ def _explicit_valid_cases():
                 "shared": _pkg("2.0.0", "1.5.0", "1.0.0"),
             },
             "requirements": ["app>=1.0.0", "plugin"],
+            "expected": {"app": "1.5.0", "plugin": "1.0.0", "shared": "1.5.0"},
         },
         {
             "id": "two_layer_backtracking",
@@ -236,6 +313,7 @@ def _explicit_valid_cases():
                 "leaf": _pkg("2.0.0", "1.0.0"),
             },
             "requirements": ["app", "mid<2.0.0"],
+            "expected": {"app": "2.0.0", "leaf": "1.0.0", "mid": "1.5.0"},
         },
         {
             "id": "consistent_cycle",
@@ -248,6 +326,7 @@ def _explicit_valid_cases():
                 ),
             },
             "requirements": ["a"],
+            "expected": {"a": "2.0.0", "b": "2.0.0"},
         },
         {
             "id": "self_dependency",
@@ -259,6 +338,7 @@ def _explicit_valid_cases():
                 ),
             },
             "requirements": ["p"],
+            "expected": {"p": "1.0.0"},
         },
         {
             "id": "diamond_shared",
@@ -268,6 +348,7 @@ def _explicit_valid_cases():
                 "shared": _pkg("2.0.0", "1.5.0", "1.0.0"),
             },
             "requirements": ["a", "b"],
+            "expected": {"a": "1.0.0", "b": "1.0.0", "shared": "1.5.0"},
         },
         {
             "id": "duplicate_roots",
@@ -279,6 +360,121 @@ def _explicit_valid_cases():
                 "y": _pkg("2.0.0", "1.0.0"),
             },
             "requirements": ["x>=1.0.0", "x", "x<=2.0.0", "y"],
+            "expected": {"x": "2.0.0", "y": "2.0.0"},
+        },
+        {
+            "id": "conflict_basic",
+            "registry": {
+                "a": _pkg(("2.0.0", [], ["b>=1.0.0"]), "1.0.0"),
+                "b": _pkg("2.0.0", "1.0.0"),
+            },
+            "requirements": ["a", "b"],
+            "expected": {"a": "1.0.0", "b": "2.0.0"},
+        },
+        {
+            "id": "conflict_cross_package",
+            "registry": {
+                "a": _pkg(
+                    ("2.0.0", ["b>=1.0.0"], ["b>=2.0.0"]),
+                    ("1.0.0", ["b>=1.0.0"]),
+                ),
+                "b": _pkg("2.0.0", "1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "2.0.0", "b": "1.0.0"},
+        },
+        {
+            "id": "conflict_self",
+            "registry": {"a": _pkg(("2.0.0", [], ["a>=2.0.0"]), "1.0.0")},
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0"},
+        },
+        {
+            "id": "conflict_unknown_target_no_effect",
+            "registry": {
+                "a": _pkg(("2.0.0", [], ["ghost>=1.0.0"]), "1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "2.0.0"},
+        },
+        {
+            "id": "conflict_unselected_no_effect",
+            "registry": {
+                "a": _pkg(("2.0.0", [], ["b"]), "1.0.0"),
+                "b": _pkg("2.0.0", "1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "2.0.0"},
+        },
+        {
+            "id": "conflict_transitive_dependency",
+            "registry": {
+                "a": _pkg(("2.0.0", ["b>=1.0.0", "c>=1.0.0"])),
+                "b": _pkg(("2.0.0", [], ["c>=2.0.0"]), "1.0.0"),
+                "c": _pkg("2.0.0", "1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "2.0.0", "b": "2.0.0", "c": "1.0.0"},
+        },
+        {
+            "id": "closure_introduces_earlier_name",
+            "registry": {
+                "a": _pkg("1.0.0"),
+                "z": _pkg("2.0.0", ("1.0.0", ["a>=1.0.0"])),
+            },
+            "requirements": ["z"],
+            "expected": {"a": "1.0.0", "z": "1.0.0"},
+        },
+        {
+            "id": "earlier_name_dominates_later_root",
+            "registry": {
+                "alpha": _pkg("2.0.0", "1.0.0"),
+                "zeta": _pkg(
+                    ("2.0.0", ["alpha<2.0.0"]),
+                    ("1.0.0", ["alpha>=1.0.0"]),
+                ),
+            },
+            "requirements": ["zeta", "alpha"],
+            "expected": {"alpha": "2.0.0", "zeta": "1.0.0"},
+        },
+        {
+            "id": "conflict_earlier_package_dominates",
+            "registry": {
+                "lib": _pkg(("2.0.0", [], ["plugin>=2.0.0"]), "1.0.0"),
+                "plugin": _pkg(
+                    ("2.0.0", ["lib>=1.0.0"]),
+                    ("1.0.0", ["lib>=1.0.0"]),
+                ),
+            },
+            "requirements": ["plugin"],
+            "expected": {"lib": "2.0.0", "plugin": "1.0.0"},
+        },
+        {
+            "id": "medium_tradeoff_chain",
+            "registry": {
+                "a": _pkg(("2.0.0", [], ["h>=2.0.0"]), "1.0.0"),
+                "b": _pkg("2.0.0", "1.0.0"),
+                "c": _pkg(
+                    ("2.0.0", ["e>=1.0.0"], ["a>=2.0.0"]),
+                    ("1.0.0", ["e>=1.0.0"]),
+                ),
+                "d": _pkg(
+                    ("2.0.0", ["f>=1.0.0", "g>=1.0.0"], ["b>=2.0.0"]),
+                    ("1.0.0", ["f>=1.0.0", "g>=1.0.0"]),
+                ),
+                "e": _pkg("2.0.0", "1.0.0"),
+                "f": _pkg(("2.0.0", [], ["g>=2.0.0"]), "1.0.0"),
+                "g": _pkg("2.0.0", "1.0.0"),
+                "h": _pkg(
+                    ("2.0.0", ["a>=1.0.0", "b>=1.0.0"]),
+                    ("1.0.0", ["a>=1.0.0", "b>=1.0.0", "c>=1.0.0", "d>=1.0.0"]),
+                ),
+            },
+            "requirements": ["h"],
+            "expected": {
+                "a": "2.0.0", "b": "2.0.0", "c": "1.0.0", "d": "1.0.0",
+                "e": "2.0.0", "f": "2.0.0", "g": "1.0.0", "h": "1.0.0",
+            },
         },
     ]
 
@@ -335,6 +531,44 @@ def _explicit_unsat_cases():
             },
             "requirements": ["a>=1.0.0"],
         },
+        {
+            "id": "conflict_self_only_version",
+            "registry": {"p": _pkg(("2.0.0", [], ["p>=2.0.0"]))},
+            "requirements": ["p"],
+        },
+        {
+            "id": "conflict_root_forced",
+            "registry": {
+                "a": _pkg(("2.0.0", [], ["b>=2.0.0"])),
+                "b": _pkg("2.0.0", "1.0.0"),
+            },
+            "requirements": ["a", "b>=2.0.0"],
+        },
+        {
+            "id": "conflict_cross_package_cycle",
+            "registry": {
+                "a": _pkg(("2.0.0", ["b>=1.0.0"], ["b>=1.0.0"])),
+                "b": _pkg(("2.0.0", ["a>=1.0.0"])),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "conflict_unconstrained_target_required",
+            "registry": {
+                "a": _pkg(("2.0.0", [], ["b"])),
+                "b": _pkg("1.0.0"),
+            },
+            "requirements": ["a", "b"],
+        },
+        {
+            "id": "conflict_transitive_unsat",
+            "registry": {
+                "a": _pkg(("2.0.0", ["b>=1.0.0"], ["c>=1.0.0"])),
+                "b": _pkg(("1.0.0", ["c>=1.0.0"])),
+                "c": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+        },
     ]
 
 
@@ -371,29 +605,97 @@ def _invalid_cases():
             "registry": {"p": _pkg(("1.0.0", [7]))},
             "requirements": [],
         },
-        {
-            "id": "bad_requirement_name",
-            "registry": valid_registry,
-            "requirements": ["-p"],
-        },
-        {
-            "id": "version_entry_not_dict",
-            "registry": {"p": ["1.0.0"]},
-            "requirements": [],
-        },
+        {"id": "bad_requirement_name", "registry": valid_registry, "requirements": ["-p"]},
+        {"id": "version_entry_not_dict", "registry": {"p": ["1.0.0"]}, "requirements": []},
         {"id": "registry_package_not_list", "registry": {"p": {"version": "1.0.0"}}, "requirements": []},
         {"id": "unselected_invalid_entry", "registry": {"p": _pkg("1.0.0"), "q": _pkg("0.1")}, "requirements": ["p"]},
+        {
+            "id": "conflicts_not_list",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": "q>=1.0.0"}]},
+            "requirements": [],
+        },
+        {
+            "id": "conflicts_null",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": None}]},
+            "requirements": [],
+        },
+        {
+            "id": "conflict_element_not_string",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": [7]}]},
+            "requirements": [],
+        },
+        {
+            "id": "bad_conflict_operator",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": ["q~=1.0.0"]}]},
+            "requirements": [],
+        },
+        {
+            "id": "bad_conflict_version",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": ["q>=1.0"]}]},
+            "requirements": [],
+        },
+        {
+            "id": "bad_conflict_name",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": ["-q>=1.0.0"]}]},
+            "requirements": [],
+        },
+        {
+            "id": "conflict_leading_zero",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": ["q>=1.00.0"]}]},
+            "requirements": [],
+        },
+        {
+            "id": "duplicate_conflict_exact",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": ["q>=1.0.0", "q>=1.0.0"]}]},
+            "requirements": [],
+        },
+        {
+            "id": "duplicate_conflict_whitespace",
+            "registry": {"p": [{"version": "1.0.0", "conflicts": ["q>=1.0.0", " q >= 1.0.0 "]}]},
+            "requirements": [],
+        },
+        {
+            "id": "duplicate_conflict_unselected_version",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": _pkg("1.0.0", ("2.0.0", [], ["r>=1.0.0", "r>=1.0.0"])),
+            },
+            "requirements": ["p"],
+        },
+        {
+            "id": "unselected_bad_conflict_operator",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": [{"version": "1.0.0", "conflicts": ["r~=1.0.0"]}],
+            },
+            "requirements": ["p"],
+        },
+        {
+            "id": "unselected_bad_conflict_type",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": [{"version": "1.0.0", "conflicts": [7]}],
+            },
+            "requirements": ["p"],
+        },
+        {
+            "id": "registered_version_with_bad_conflicts",
+            "registry": {
+                "p": _pkg(("2.0.0", [], ["r>=1.0.0", "r>=1.0.0"]), "1.0.0"),
+            },
+            "requirements": ["p<2.0.0"],
+        },
     ]
 
 
-def _random_cases(seed=5005, sat_target=6, unsat_target=6):
+def _random_cases(seed=5005, sat_target=10, unsat_target=8):
     rng = random.Random(seed)
     pool = ["1.0.0", "1.2.0", "1.10.0", "2.0.0"]
     names = ["p0", "p1", "p2", "p3"]
 
     def make_registry():
         registry = {}
-        for name in names:
+        for name in rng.sample(names, len(names)):
             versions = rng.sample(pool, rng.randint(1, 3))
             entries = []
             for version in versions:
@@ -401,40 +703,62 @@ def _random_cases(seed=5005, sat_target=6, unsat_target=6):
                 for _ in range(rng.randint(0, 2)):
                     target = rng.choice(names)
                     operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
-                    bound = rng.choice(pool)
-                    dependencies.append(target if operator is None else target + operator + bound)
-                entries.append({"version": version, "dependencies": dependencies})
+                    dependencies.append(
+                        target if operator is None else target + operator + rng.choice(pool)
+                    )
+                item = {"version": version, "dependencies": dependencies}
+                if rng.random() < 0.4:
+                    conflicts = []
+                    seen = set()
+                    for _ in range(rng.randint(1, 2)):
+                        target = rng.choice(names + ["ghost"])
+                        operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
+                        text = target if operator is None else target + operator + rng.choice(pool)
+                        if text not in seen:
+                            seen.add(text)
+                            conflicts.append(text)
+                    if conflicts:
+                        item["conflicts"] = conflicts
+                entries.append(item)
             registry[name] = entries
         roots = []
-        for _ in range(rng.randint(1, 3)):
+        for _ in range(rng.randint(1, 2)):
             target = rng.choice(names)
             operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
-            bound = rng.choice(pool)
-            roots.append(target if operator is None else target + operator + bound)
+            roots.append(target if operator is None else target + operator + rng.choice(pool))
         return registry, roots
 
     satisfied, unsatisfied = [], []
     attempts = 0
-    while (len(satisfied) < sat_target or len(unsatisfied) < unsat_target) and attempts < 2000:
+    while (len(satisfied) < sat_target or len(unsatisfied) < unsat_target) and attempts < 1500:
         attempts += 1
         registry, roots = make_registry()
         if len(unsatisfied) < unsat_target and rng.random() < 0.35:
             roots = roots + ["p0>=2.0.0", "p0<2.0.0"]
-        if _exists(registry, roots):
-            if len(satisfied) < sat_target:
-                satisfied.append({"registry": registry, "requirements": roots})
-        else:
+        expected = _optimum(registry, roots)
+        if expected is None:
             if len(unsatisfied) < unsat_target:
                 unsatisfied.append({"registry": registry, "requirements": roots})
-    fallback = {
-        "registry": {"p0": _pkg("1.0.0", "1.10.0"), "p1": _pkg("2.0.0")},
-        "requirements": ["p0>=1.0.0", "p1"],
+        else:
+            if len(satisfied) < sat_target:
+                satisfied.append({
+                    "registry": registry, "requirements": roots, "expected": expected,
+                })
+    fallback_registry = {
+        "p0": _pkg(("2.0.0", ["p1>=1.0.0"], ["p1>=2.0.0"]), ("1.0.0", ["p1>=1.0.0"])),
+        "p1": _pkg("2.0.0", "1.0.0"),
     }
+    fallback_roots = ["p0"]
+    fallback_expected = _optimum(fallback_registry, fallback_roots)
     while len(satisfied) < sat_target:
-        satisfied.append(copy.deepcopy(fallback))
+        satisfied.append({
+            "registry": copy.deepcopy(fallback_registry),
+            "requirements": list(fallback_roots),
+            "expected": copy.deepcopy(fallback_expected),
+        })
     while len(unsatisfied) < unsat_target:
         unsatisfied.append({
-            "registry": copy.deepcopy(fallback["registry"]),
+            "registry": copy.deepcopy(fallback_registry),
             "requirements": ["p0>=2.0.0", "p0<2.0.0"],
         })
     sat_cases = [{"id": f"random_sat_{index}", **case} for index, case in enumerate(satisfied, 1)]
@@ -471,7 +795,7 @@ def _describe(record):
     if status == "none":
         return "returned None"
     if status == "dict":
-        return "returned a dict that fails the solution invariants"
+        return "returned a mapping that is not the canonical optimum"
     if status == "bad_type":
         return "returned a value of type " + str(record.get("type_name", "unknown"))
     return "produced an unexpected result record"
@@ -479,12 +803,18 @@ def _describe(record):
 
 def _run_candidate(workspace, cases, timeout=8):
     info = {"timed_out": False, "returncode": None, "records": {}, "readback": False}
+    # Never expose oracle expectations to the candidate: it only receives the
+    # public case inputs (id, registry, requirements).
+    public_cases = [
+        {"id": case["id"], "registry": case["registry"], "requirements": case["requirements"]}
+        for case in cases
+    ]
     with tempfile.TemporaryDirectory(prefix="verifyflow-code005-", ignore_cleanup_errors=True) as tmp:
         temporary = Path(tmp)
         cases_path = temporary / "cases.json"
         output_path = temporary / "candidate.jsonl"
         runner_path = temporary / "runner.py"
-        cases_path.write_text(json.dumps(cases, ensure_ascii=False), encoding="utf-8")
+        cases_path.write_text(json.dumps(public_cases, ensure_ascii=False), encoding="utf-8")
         runner_path.write_text(RUNNER, encoding="utf-8")
         command = [
             sys.executable, "-B", str(runner_path), str(workspace), str(cases_path), str(output_path)
@@ -538,19 +868,38 @@ def evaluate(workspace, task_dir):
 
     for case in valid_cases:
         record = None if abort_message else records.get(case["id"])
+        expected = None if abort_message else _optimum(case["registry"], case["requirements"])
         if abort_message:
             passed = False
             message = f"satisfiable case {case['id']}: {abort_message}"
         elif record is None:
             passed = False
             message = f"satisfiable case {case['id']}: no result was produced (candidate exited?)"
-        elif record.get("status") == "dict" and _solution_ok(
-                case["registry"], case["requirements"], record.get("value")):
-            passed = True
-            message = f"satisfiable case {case['id']}: a valid complete assignment was accepted"
-        else:
+        elif record.get("status") != "dict":
             passed = False
-            message = f"satisfiable case {case['id']}: expected a valid assignment, candidate {_describe(record)}"
+            message = (
+                f"satisfiable case {case['id']}: expected the canonical lexicographic optimum, "
+                f"candidate {_describe(record)}"
+            )
+        else:
+            value = record.get("value")
+            if not _solution_ok(case["registry"], case["requirements"], value):
+                passed = False
+                message = (
+                    f"satisfiable case {case['id']}: returned an assignment that is not a legal "
+                    "solution under roots/dependencies/conflicts/closure"
+                )
+            elif value != expected:
+                passed = False
+                message = (
+                    f"satisfiable case {case['id']}: returned a legal but non-optimal assignment; "
+                    "a lexicographically larger feasible assignment exists"
+                )
+            else:
+                passed = True
+                message = (
+                    f"satisfiable case {case['id']}: returned the canonical lexicographic optimum"
+                )
         checks.append(check("solve_" + case["id"], passed, message, "goal"))
 
     for case in unsat_cases:

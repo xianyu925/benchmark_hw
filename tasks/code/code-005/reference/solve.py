@@ -1,4 +1,17 @@
-"""Reference repair for code-005: validated, backtracking version resolution."""
+"""Reference repair for code-005.
+
+The resolver validates the whole input (including every version's conflicts),
+then computes the unique canonical optimum by deciding package values in
+sorted package-name order.  Each decision asks a feasibility oracle whether a
+completion exists; the oracle only ever grows the selected set from the roots
+through declared dependencies, so closure and reachability are maintained by
+construction.  Conflicts are propagated as forbidden constraints.
+
+The lexicographic search is not simply "pick the highest version of each
+required package": a later package's lower version may be needed to keep an
+earlier package's higher version, or to make an earlier package reachable at
+all.  The per-position feasibility calls handle both cases.
+"""
 import sys
 from pathlib import Path
 
@@ -88,7 +101,20 @@ def _parse_registry(registry):
                 if not isinstance(raw, str):
                     raise ValueError("dependency must be a string")
                 dependencies.append(parse_constraint(raw))
-            parsed_entries.append((version_text, version_tuple, dependencies))
+            raw_conflicts = entry.get("conflicts", [])
+            if not isinstance(raw_conflicts, list):
+                raise ValueError("conflicts must be a list")
+            conflicts = []
+            seen_conflicts = set()
+            for raw in raw_conflicts:
+                if not isinstance(raw, str):
+                    raise ValueError("conflict must be a string")
+                conflict = parse_constraint(raw)
+                if conflict in seen_conflicts:
+                    raise ValueError("duplicate conflict constraint")
+                seen_conflicts.add(conflict)
+                conflicts.append(conflict)
+            parsed_entries.append((version_text, version_tuple, dependencies, conflicts))
         parsed[name] = parsed_entries
     return parsed
 
@@ -104,47 +130,134 @@ def _parse_requirements(requirements):
     return parsed
 
 
-def _candidates(parsed, name, constraints):
-    allowed = [
-        entry
-        for entry in parsed[name]
-        if all(satisfies(entry[1], constraint) for constraint in constraints.get(name, ()))
-    ]
-    allowed.sort(key=lambda entry: entry[1], reverse=True)
-    return allowed
+class _Search:
+    """Canonical lexicographic optimizer with a forward feasibility oracle."""
 
+    def __init__(self, parsed, roots):
+        self.parsed = parsed
+        self.roots = roots
+        self.names = sorted(parsed)
+        self.root_names = {constraint[0] for constraint in roots}
+        self.root_constraints = {}
+        for constraint in roots:
+            self.root_constraints.setdefault(constraint[0], []).append(constraint)
 
-def _search(parsed, chosen, constraints, pending):
-    if not pending:
-        return dict(chosen)
-    name = pending[0]
-    remaining = pending[1:]
-    for version_text, version_tuple, dependencies in _candidates(parsed, name, constraints):
-        next_chosen = dict(chosen)
-        next_chosen[name] = version_text
-        next_constraints = {key: list(value) for key, value in constraints.items()}
-        feasible = True
-        for dependency in dependencies:
-            dependency_name = dependency[0]
-            if dependency_name not in parsed:
-                feasible = False
-                break
-            next_constraints.setdefault(dependency_name, []).append(dependency)
-            if dependency_name in next_chosen:
-                selected_tuple = parse_version(next_chosen[dependency_name])
-                if not satisfies(selected_tuple, dependency):
-                    feasible = False
+    def _conflicts_ok(self, name, entry, assigned):
+        """Conflicts declared by entry must not match any selected version."""
+        for conflict in entry[3]:
+            if conflict[0] == name:
+                if satisfies(entry[1], conflict):
+                    return False
+            else:
+                target = assigned.get(conflict[0])
+                if target is not None and satisfies(target[1], conflict):
+                    return False
+        return True
+
+    def _feasible(self, prefix):
+        """Return True iff prefix (dict name -> version string or None) extends."""
+        fixed_missing = {name for name, value in prefix.items() if value is None}
+        fixed_present = {name: value for name, value in prefix.items() if value is not None}
+        parsed = self.parsed
+        roots = self.roots
+        failed = set()
+
+        def search(assigned):
+            state = tuple(sorted((name, entry[0]) for name, entry in assigned.items()))
+            if state in failed:
+                return False
+            required = set(self.root_names)
+            constraints = {
+                name: list(values) for name, values in self.root_constraints.items()
+            }
+            forbidden = {}
+            for entry in assigned.values():
+                for dependency in entry[2]:
+                    required.add(dependency[0])
+                    constraints.setdefault(dependency[0], []).append(dependency)
+                for conflict in entry[3]:
+                    forbidden.setdefault(conflict[0], []).append(conflict)
+            pending = [name for name in required if name not in assigned]
+            if any(name in fixed_missing for name in pending):
+                failed.add(state)
+                return False
+            if not pending:
+                if all(name in assigned for name in fixed_present):
+                    return True
+                failed.add(state)
+                return False
+
+            # Minimum-remaining-values choice keeps the backtracking small.
+            best_name = None
+            best_candidates = None
+            for name in pending:
+                candidates = []
+                for entry in parsed.get(name, ()):
+                    if name in fixed_present and entry[0] != fixed_present[name]:
+                        continue
+                    if not all(
+                            satisfies(entry[1], constraint)
+                            for constraint in constraints.get(name, ())):
+                        continue
+                    if any(
+                            satisfies(entry[1], conflict)
+                            for conflict in forbidden.get(name, ())):
+                        continue
+                    if not self._conflicts_ok(name, entry, assigned):
+                        continue
+                    candidates.append(entry)
+                if not candidates:
+                    failed.add(state)
+                    return False
+                if best_candidates is None or len(candidates) < len(best_candidates):
+                    best_name, best_candidates = name, candidates
+
+            for entry in best_candidates:
+                feasible = True
+                for dependency in entry[2]:
+                    target = dependency[0]
+                    if target == best_name:
+                        if not satisfies(entry[1], dependency):
+                            feasible = False
+                            break
+                    elif target in assigned:
+                        if not satisfies(assigned[target][1], dependency):
+                            feasible = False
+                            break
+                if not feasible:
+                    continue
+                next_assigned = dict(assigned)
+                next_assigned[best_name] = entry
+                if search(next_assigned):
+                    return True
+            failed.add(state)
+            return False
+
+        return search({})
+
+    def solve(self):
+        if not self.roots:
+            return {}
+        if any(name not in self.parsed for name in self.root_names):
+            return None
+        fixed = {}
+        for name in self.names:
+            entries = sorted(self.parsed[name], key=lambda entry: entry[1], reverse=True)
+            chosen = False
+            for entry in entries:
+                prefix = dict(fixed)
+                prefix[name] = entry[0]
+                if self._feasible(prefix):
+                    fixed[name] = entry[0]
+                    chosen = True
                     break
-        if not feasible:
-            continue
-        next_pending = list(remaining)
-        for dependency_name in next_constraints:
-            if dependency_name not in next_chosen and dependency_name not in next_pending:
-                next_pending.append(dependency_name)
-        result = _search(parsed, next_chosen, next_constraints, next_pending)
-        if result is not None:
-            return result
-    return None
+            if not chosen:
+                prefix = dict(fixed)
+                prefix[name] = None
+                if not self._feasible(prefix):
+                    return None
+                fixed[name] = None
+        return {name: value for name, value in fixed.items() if value is not None}
 
 
 def resolve(registry, requirements):
@@ -152,12 +265,7 @@ def resolve(registry, requirements):
     roots = _parse_requirements(requirements)
     if not roots:
         return {}
-    constraints = {}
-    for constraint in roots:
-        if constraint[0] not in parsed:
-            return None
-        constraints.setdefault(constraint[0], []).append(constraint)
-    return _search(parsed, {}, constraints, list(constraints))
+    return _Search(parsed, roots).solve()
 '''
 
 
