@@ -200,7 +200,7 @@ def through_four(workspace, task_dir):
     return checks
 
 
-def evaluate(workspace, task_dir):
+def through_five(workspace, task_dir):
     checks = through_four(workspace, task_dir)
     path = workspace / "ring_result.json"
     try:
@@ -223,4 +223,21 @@ def evaluate(workspace, task_dir):
         type(rows) is list and len(rows) == len(truth) and all(line(a, b) for a, b in zip(rows, truth))
     )
     checks.append(check("ring.orbits", valid, "最短周期、切换次数与反射对称性联合分布"))
+    return checks
+
+
+def evaluate(workspace, task_dir):
+    checks = through_five(workspace, task_dir)
+    path = workspace / "duo_result.json"
+    try:
+        value = output_json(path) if path.is_file() and not path.is_symlink() else None
+    except RecursionError:
+        value = None
+    good = type(value) is dict and set(value) == {"classes"} and type(value["classes"]) is list
+    checks.append(check("duo.format", good, "双班排程文件和字段"))
+    if good:
+        rows = value["classes"]
+        expected = output_json(task_dir / "reference/duo_expected.json")["classes"]
+        valid = rows == expected and all(type(x) is int for row in rows for x in row)
+        checks.append(check("duo.classes", valid, "双班排程的周期、交换边数与对称性"))
     return checks

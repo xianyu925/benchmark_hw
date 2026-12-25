@@ -112,3 +112,7 @@ from ring import solve as ring_plan
 (root / "ring_result.json").write_text(
     json.dumps(ring_plan(read("ring.json"), read("joint_result.json")["by_metrics"])), encoding="utf8"
 )
+
+from duo import solve as duo_plan
+
+(root / "duo_result.json").write_text(json.dumps(duo_plan(read("duo.json"))), encoding="utf8")
