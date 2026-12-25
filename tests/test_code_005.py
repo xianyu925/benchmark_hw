@@ -51,6 +51,7 @@ OR_ALL_GROUPS = True
 OR_ALL_OPTIONS = True
 OR_REQUIRE_FEATURES = True
 OR_AS_AND = False
+USE_SCALABLE = True
 
 import itertools
 import re
@@ -405,6 +406,133 @@ def _greedy(packages, roots):
     return {name: entry[0] for name, entry in selected.items()}
 
 
+def _propagate_simple(packages, roots, decisions):
+    selected = {
+        name: entry for name, entry in decisions.items() if entry is not None
+    }
+    required = {constraint[0] for constraint in roots}
+    constraints = {}
+    for constraint in roots:
+        constraints.setdefault(constraint[0], []).append(constraint)
+    forbidden = {}
+    for name, entry in selected.items():
+        for constraint in entry[2]:
+            required.add(constraint[0])
+            constraints.setdefault(constraint[0], []).append(constraint)
+        for conflict in entry[3]:
+            forbidden.setdefault(conflict[0], []).append(conflict)
+    if any(name not in packages for name in required):
+        return None
+    domains = {}
+    for name, entries in packages.items():
+        if name in decisions:
+            entry = decisions[name]
+            if entry is None:
+                if name in required:
+                    return None
+                domains[name] = [None]
+                continue
+            if any(not _matches(entry[1], constraint)
+                   for constraint in constraints.get(name, ())):
+                return None
+            if any(_matches(entry[1], conflict)
+                   for conflict in forbidden.get(name, ())):
+                return None
+            domains[name] = [entry]
+            continue
+        allowed = []
+        for entry in entries:
+            if any(not _matches(entry[1], constraint)
+                   for constraint in constraints.get(name, ())):
+                continue
+            if any(_matches(entry[1], conflict)
+                   for conflict in forbidden.get(name, ())):
+                continue
+            allowed.append(entry)
+        if name not in required:
+            allowed.append(None)
+        if not allowed:
+            return None
+        domains[name] = allowed
+    return required, domains
+
+
+def _feasible_scalable(packages, roots, prefix, names):
+    decisions = {}
+    for name, value in prefix.items():
+        if value is None:
+            decisions[name] = None
+        else:
+            entry = None
+            for candidate in packages[name]:
+                if candidate[0] == value:
+                    entry = candidate
+                    break
+            if entry is None:
+                return False
+            decisions[name] = entry
+    failed = set()
+
+    def search(decisions):
+        state = tuple(sorted(
+            (name, None if entry is None else entry[0])
+            for name, entry in decisions.items()
+        ))
+        if state in failed:
+            return False
+        propagated = _propagate_simple(packages, roots, decisions)
+        if propagated is None:
+            failed.add(state)
+            return False
+        required, domains = propagated
+        unassigned = [name for name in names if name not in decisions]
+        if not unassigned:
+            chosen = {
+                name: entry for name, entry in decisions.items() if entry is not None
+            }
+            return _valid(packages, roots, chosen)
+        name = min(unassigned, key=lambda item: (len(domains[item]), item))
+        values = domains[name]
+        ordered = sorted(
+            (entry for entry in values if entry is not None),
+            key=lambda entry: entry[1],
+            reverse=True,
+        )
+        if name not in required and None in values:
+            ordered = [None] + ordered
+        for entry in ordered:
+            decisions[name] = entry
+            if search(decisions):
+                return True
+            del decisions[name]
+        failed.add(state)
+        return False
+
+    return search(decisions)
+
+
+def _scalable_solve(packages, roots):
+    names = sorted(packages)
+    fixed = {}
+    for name in names:
+        entries = sorted(packages[name], key=lambda entry: entry[1], reverse=True)
+        chosen = False
+        for entry in entries:
+            prefix = dict(fixed)
+            prefix[name] = entry[0]
+            if _feasible_scalable(packages, roots, prefix, names):
+                fixed[name] = entry[0]
+                chosen = True
+                break
+        if not chosen:
+            prefix = dict(fixed)
+            prefix[name] = None
+            if not _feasible_scalable(packages, roots, prefix, names):
+                return None
+            fixed[name] = None
+    return {name: value for name, value in fixed.items() if value is not None}
+
+
 def resolve(registry, requirements):
     roots = _read_requirements(requirements)
     root_names = {constraint[0] for constraint in roots}
@@ -414,6 +542,11 @@ def resolve(registry, requirements):
     if GREEDY_NO_BACKTRACK:
         return _greedy(packages, roots)
     names = sorted(packages)
+    space = 1
+    for entries in packages.values():
+        space *= len(entries) + 1
+    if space > 200000 and USE_SCALABLE:
+        return _scalable_solve(packages, roots)
     best_key = None
     best = None
     for combination in itertools.product(*([None] + packages[name] for name in names)):
@@ -718,6 +851,29 @@ class Code005Tests(unittest.TestCase):
                 self.assertIsNone(
                     verify._optimum(case["registry"], case["requirements"])
                 )
+        large_cases = verify._large_cases()
+        self.assertEqual(len(large_cases), 4)
+        large_sat = large_unsat = 0
+        for case in large_cases:
+            with self.subTest(case=case["id"]):
+                self.assertTrue(case.get("certified"))
+                self.assertGreaterEqual(len(case["registry"]), 20)
+                self.assertLessEqual(len(case["registry"]), 35)
+                space = 1
+                for entries in case["registry"].values():
+                    self.assertGreaterEqual(len(entries), 2)
+                    self.assertLessEqual(len(entries), 4)
+                    space *= len(entries) + 1
+                self.assertGreaterEqual(space, 3 ** 20)
+                if case["expected"] is None:
+                    large_unsat += 1
+                else:
+                    large_sat += 1
+                    self.assertTrue(verify._solution_ok(
+                        case["registry"], case["requirements"], case["expected"]
+                    ))
+        self.assertEqual(large_sat, 3)
+        self.assertEqual(large_unsat, 1)
 
     def test_14_random_small_registries_with_features_and_alternatives_agree(self):
         verify = self.verify_module()
@@ -822,6 +978,14 @@ class Code005Tests(unittest.TestCase):
         self.assertGreaterEqual(feature_cases, 100)
         self.assertGreaterEqual(alternative_cases, 150)
         self.assertEqual(sat + unsat, 500)
+
+    def test_15_no_pruning_exhaustive_search_times_out_as_normal_failure(self):
+        source = ALT_SOLVER.replace("USE_SCALABLE = True", "USE_SCALABLE = False")
+        self.assertNotEqual(source, ALT_SOLVER)
+        result = self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
+        self.assertTrue(any(
+            "timeout" in item["message"].lower() for item in result["checks"]
+        ), result)
 
 
 if __name__ == "__main__":

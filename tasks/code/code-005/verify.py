@@ -992,6 +992,150 @@ def _explicit_unsat_cases():
     ]
 
 
+def _large_cases():
+    """Deterministic large cases with expectations proven by construction.
+
+    Every case has 24 packages with two versions each, so the complete
+    assignment space has 3**24 > 3**20 points.  The expectations below are
+    derived from the visible structure (documented per case), NOT by running
+    the candidate or by treating the reference answer as an oracle; the
+    exhaustive oracle is intentionally not called on these cases.
+    """
+    cases = []
+
+    # L1: 24 packages.  p00 is a root with 2.0.0/1.0.0.  root 2.0.0 requires
+    # p00<2.0.0 while root 1.0.0 requires p00>=1.0.0, and both require
+    # p01==1.0.0.  The p01..p22 1.0.0 chain forces all following packages to
+    # 1.0.0 (the 2.0.0 chain is never entered).  Lexicographically p00=2.0.0
+    # beats p00=1.0.0, so root must be 1.0.0; that assignment is unique optimal.
+    registry = {"p00": _pkg("2.0.0", "1.0.0")}
+    for index in range(1, 23):
+        high = {"version": "2.0.0"}
+        low = {"version": "1.0.0"}
+        if index < 22:
+            high["dependencies"] = [f"p{index + 1:02d}==2.0.0"]
+            low["dependencies"] = [f"p{index + 1:02d}==1.0.0"]
+        registry[f"p{index:02d}"] = [high, low]
+    registry["root"] = [
+        {"version": "2.0.0", "dependencies": ["p01==1.0.0", "p00<2.0.0"]},
+        {"version": "1.0.0", "dependencies": ["p01==1.0.0", "p00>=1.0.0"]},
+    ]
+    expected = {"p00": "2.0.0", "root": "1.0.0"}
+    expected.update({f"p{index:02d}": "1.0.0" for index in range(1, 23)})
+    cases.append({
+        "id": "large_lexicographic_chain",
+        "registry": registry,
+        "requirements": ["p00", "root"],
+        "expected": expected,
+        "certified": True,
+    })
+
+    # L2: 24 packages and no solution.  Any root version requires b00>=1.0.0
+    # and b01==1.0.0; b01 is therefore selected at 1.0.0.  Both registered b00
+    # versions declare conflicts ["b01>=1.0.0"], which the selected b01
+    # satisfies.  b00 is mandatory, so every root branch is contradictory.
+    # The remaining package versions cannot help; the proof only needs the
+    # five stated constraints, while naive enumeration still sees 3**24.
+    registry = {
+        "b00": [
+            {"version": "2.0.0", "conflicts": ["b01>=1.0.0"]},
+            {"version": "1.0.0", "conflicts": ["b01>=1.0.0"]},
+        ]
+    }
+    for index in range(1, 23):
+        high = {"version": "2.0.0"}
+        low = {"version": "1.0.0"}
+        if index < 22:
+            high["dependencies"] = [f"b{index + 1:02d}==2.0.0"]
+            low["dependencies"] = [f"b{index + 1:02d}==1.0.0"]
+        registry[f"b{index:02d}"] = [high, low]
+    root_dependencies = ["b00>=1.0.0", "b01==1.0.0"]
+    registry["root"] = [
+        {"version": "2.0.0", "dependencies": root_dependencies},
+        {"version": "1.0.0", "dependencies": root_dependencies},
+    ]
+    cases.append({
+        "id": "large_conflict_unsat",
+        "registry": registry,
+        "requirements": ["root"],
+        "expected": None,
+        "certified": True,
+    })
+
+    # L3: 24 packages with features + alternatives.  a00 2.0.0 requires
+    # f01==1.0.0, whose 1.0.0 chain forces f02..f20 to 1.0.0, and has one OR
+    # group with options b00[tls]>=1.0.0 and c00>=1.0.0.  b00 2.0.0 declares
+    # feature tls -> d00>=1.0.0 and conflicts with c00>=1.0.0.  Choosing
+    # b00 2.0.0 and activating tls selects d00 2.0.0 and forbids c00; that
+    # beats the c00 branch lexicographically at b00.  a00 2.0.0 beats 1.0.0
+    # (which has no alternatives), so the unique optimum is as listed.
+    registry = {
+        "a00": [
+            {
+                "version": "2.0.0",
+                "dependencies": ["f01==1.0.0"],
+                "alternatives": [["b00[tls]>=1.0.0", "c00>=1.0.0"]],
+            },
+            {"version": "1.0.0", "dependencies": ["f01==1.0.0"]},
+        ],
+        "b00": [
+            {
+                "version": "2.0.0",
+                "conflicts": ["c00>=1.0.0"],
+                "features": {"tls": ["d00>=1.0.0"]},
+            },
+            {"version": "1.0.0"},
+        ],
+        "c00": _pkg("2.0.0", "1.0.0"),
+        "d00": _pkg("2.0.0", "1.0.0"),
+    }
+    for index in range(1, 21):
+        high = {"version": "2.0.0"}
+        low = {"version": "1.0.0"}
+        if index < 20:
+            high["dependencies"] = [f"f{index + 1:02d}==2.0.0"]
+            low["dependencies"] = [f"f{index + 1:02d}==1.0.0"]
+        registry[f"f{index:02d}"] = [high, low]
+    expected = {"a00": "2.0.0", "b00": "2.0.0", "d00": "2.0.0"}
+    expected.update({f"f{index:02d}": "1.0.0" for index in range(1, 21)})
+    cases.append({
+        "id": "large_features_alternatives",
+        "registry": registry,
+        "requirements": ["a00"],
+        "expected": expected,
+        "certified": True,
+    })
+
+    # L4: 24 packages with a dependency cycle and conflicts.  The 23 c-packages
+    # form one cycle for each version: 2.0.0 -> ... -> c00==2.0.0 and the same
+    # for 1.0.0.  a00 2.0.0 conflicts with the mandatory root c00 (any version
+    # satisfies c00>=1.0.0), so a00 is forced to 1.0.0; then c00=2.0.0 and the
+    # whole cycle at 2.0.0 is feasible and lexicographically maximal.
+    registry = {
+        "a00": [
+            {"version": "2.0.0", "conflicts": ["c00>=1.0.0"]},
+            {"version": "1.0.0"},
+        ]
+    }
+    for index in range(23):
+        following = f"c{(index + 1) % 23:02d}"
+        registry[f"c{index:02d}"] = [
+            {"version": "2.0.0", "dependencies": [f"{following}==2.0.0"]},
+            {"version": "1.0.0", "dependencies": [f"{following}==1.0.0"]},
+        ]
+    expected = {"a00": "1.0.0"}
+    expected.update({f"c{index:02d}": "2.0.0" for index in range(23)})
+    cases.append({
+        "id": "large_cycle_conflicts",
+        "registry": registry,
+        "requirements": ["a00", "c00"],
+        "expected": expected,
+        "certified": True,
+    })
+
+    return cases
+
+
 def _invalid_cases():
     valid_registry = {"p": _pkg("1.0.0")}
     return [
@@ -1553,7 +1697,13 @@ def evaluate(workspace, task_dir):
     })
     random_valid, random_unsat = _random_cases()
     valid_cases.extend(random_valid)
-    unsat_cases = _explicit_unsat_cases() + random_unsat
+    large_cases = _large_cases()
+    valid_cases.extend(case for case in large_cases if case["expected"] is not None)
+    unsat_cases = (
+        _explicit_unsat_cases()
+        + random_unsat
+        + [case for case in large_cases if case["expected"] is None]
+    )
     invalid_cases = _invalid_cases()
 
     all_cases = valid_cases + unsat_cases + invalid_cases
@@ -1570,7 +1720,10 @@ def evaluate(workspace, task_dir):
 
     for case in valid_cases:
         record = None if abort_message else records.get(case["id"])
-        expected = None if abort_message else _optimum(case["registry"], case["requirements"])
+        if case.get("certified"):
+            expected = case.get("expected")
+        else:
+            expected = None if abort_message else _optimum(case["registry"], case["requirements"])
         if abort_message:
             passed = False
             message = f"satisfiable case {case['id']}: {abort_message}"

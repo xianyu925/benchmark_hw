@@ -344,34 +344,150 @@ class _Search:
                     stack.append(target)
         return reachable == set(assigned)
 
+    def _feasible(self, prefix):
+        """Return True iff prefix can be extended to a valid assignment.
+
+        Prefix maps package name -> version string or None (fixed missing).
+        Propagation uses only necessary conditions derived from decisions made
+        so far: closure of roots/assigned deps/satisfied options, feature
+        requests, conflict forbiddance, and OR-group viability.  Branching is
+        MRV over package domains; failed decision states are memoized.
+        """
+        decisions = {}
+        for name, value in prefix.items():
+            if value is None:
+                decisions[name] = None
+            else:
+                entry = None
+                for candidate in self.parsed.get(name, ()):
+                    if candidate[0] == value:
+                        entry = candidate
+                        break
+                if entry is None:
+                    return False
+                decisions[name] = entry
+        failed = set()
+
+        def search(decisions):
+            state = tuple(sorted(
+                (name, None if entry is None else entry[0])
+                for name, entry in decisions.items()
+            ))
+            if state in failed:
+                return False
+            selected = {
+                name: entry for name, entry in decisions.items() if entry is not None
+            }
+            for name, entry in selected.items():
+                if not self._conflicts_ok(name, entry, selected):
+                    failed.add(state)
+                    return False
+            closure = self._closure(selected)
+            if closure is None:
+                failed.add(state)
+                return False
+            (required, constraints, requests, forbidden, unsatisfied,
+             processed, satisfied_targets) = closure
+            if any(name not in self.parsed for name in required):
+                failed.add(state)
+                return False
+            for name, entry in decisions.items():
+                if entry is None and name in required:
+                    failed.add(state)
+                    return False
+
+            domains = {}
+            for name in self.names:
+                if name in decisions:
+                    domains[name] = [decisions[name]]
+                    continue
+                wanted = requests.get(name, set())
+                allowed = []
+                for entry in self.parsed[name]:
+                    if not all(
+                            satisfies(entry[1], constraint)
+                            for constraint in constraints.get(name, ())):
+                        continue
+                    if any(
+                            satisfies(entry[1], conflict)
+                            for conflict in forbidden.get(name, ())):
+                        continue
+                    if any(feature not in entry[4] for feature in wanted):
+                        continue
+                    if not self._conflicts_ok(name, entry, selected):
+                        continue
+                    allowed.append(entry)
+                if name not in required:
+                    allowed.append(None)
+                if not allowed:
+                    failed.add(state)
+                    return False
+                domains[name] = allowed
+
+            for source, group_index in unsatisfied:
+                group = selected[source][5][group_index]
+                viable = False
+                for option in group:
+                    for entry in domains.get(option[0], ()):
+                        if entry is None:
+                            continue
+                        if not satisfies(entry[1], option):
+                            continue
+                        if any(feature not in entry[4] for feature in option[3]):
+                            continue
+                        viable = True
+                        break
+                    if viable:
+                        break
+                if not viable:
+                    failed.add(state)
+                    return False
+
+            unassigned = [name for name in self.names if name not in decisions]
+            if not unassigned:
+                return self._valid({name: entry for name, entry in decisions.items()})
+            best_name = min(unassigned, key=lambda name: (len(domains[name]), name))
+            values = domains[best_name]
+            ordered = sorted(
+                (entry for entry in values if entry is not None),
+                key=lambda entry: entry[1],
+                reverse=True,
+            )
+            if best_name not in required and None in values:
+                ordered = [None] + ordered
+            for entry in ordered:
+                decisions[best_name] = entry
+                if search(decisions):
+                    return True
+                del decisions[best_name]
+            failed.add(state)
+            return False
+
+        return search(decisions)
+
     def solve(self):
         if not self.roots:
             return {}
         if any(name not in self.parsed for name in self.root_names):
             return None
-        names = self.names
-        assignment = {}
-
-        def search(index):
-            if index == len(names):
-                return self._valid(assignment)
-            name = names[index]
+        fixed = {}
+        for name in self.names:
             entries = sorted(self.parsed[name], key=lambda entry: entry[1], reverse=True)
+            chosen = False
             for entry in entries:
-                assignment[name] = entry
-                if search(index + 1):
-                    return True
-            assignment[name] = None
-            if search(index + 1):
-                return True
-            return False
-
-        if search(0):
-            return {
-                name: entry[0] for name, entry in assignment.items()
-                if entry is not None
-            }
-        return None
+                prefix = dict(fixed)
+                prefix[name] = entry[0]
+                if self._feasible(prefix):
+                    fixed[name] = entry[0]
+                    chosen = True
+                    break
+            if not chosen:
+                prefix = dict(fixed)
+                prefix[name] = None
+                if not self._feasible(prefix):
+                    return None
+                fixed[name] = None
+        return {name: value for name, value in fixed.items() if value is not None}
 
 
 def resolve(registry, requirements):
