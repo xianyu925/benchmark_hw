@@ -178,6 +178,8 @@ class FieldTests(unittest.TestCase):
                 def failed():
                     return [c["id"] for c in evaluate(w, t) if not c["passed"]]
 
+                other = cli.read_json(t / "reference/joint_expected.json")
+                cli.write_json(w / "joint_result.json", other)
                 self.assertEqual(failed(), ["field.format"])
                 for field in gold:
                     changed = json.loads(json.dumps(gold))
@@ -191,3 +193,18 @@ class FieldTests(unittest.TestCase):
                     self.assertTrue(failed())
                 cli.write_json(w / "field_result.json", gold)
                 self.assertFalse(failed())
+
+                (w / "joint_result.json").unlink()
+                self.assertEqual(failed(), ["joint.schema"])
+                for key in other:
+                    v = json.loads(json.dumps(other))
+                    if key == "draws":
+                        v[key][0]["trail"][0][0] += 1
+                    if key == "total":
+                        v[key] -= 1
+                    if key == "by_metrics":
+                        v[key].reverse()
+                    if key == "usage":
+                        v[key][1][2][0] = False
+                    cli.write_json(w / "joint_result.json", v)
+                    self.assertTrue(any(c.startswith("joint.") for c in failed()))

@@ -236,6 +236,7 @@ class MemberCTests(unittest.TestCase):
                 certificate = task / "reference/certificate.json"
                 if certificate.exists():
                     shutil.copyfile(certificate, w / "field_result.json")
+                    shutil.copyfile(task / "reference/joint_expected.json", w / "joint_result.json")
 
                 def accepted():
                     checks = evaluate(w, task)
