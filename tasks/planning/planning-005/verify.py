@@ -95,7 +95,7 @@ def follow_up(value, task_dir):
     return checks
 
 
-def evaluate(workspace, task_dir):
+def first_two(workspace, task_dir):
     checks = original(workspace, task_dir)
     path = workspace / "review.json"
     try:
@@ -103,4 +103,49 @@ def evaluate(workspace, task_dir):
         checks.extend(follow_up(value, task_dir))
     except RecursionError:
         checks.append(check("review.depth", False, "结果嵌套过深"))
+    return checks
+
+
+def evaluate(workspace, task_dir):
+    checks = first_two(workspace, task_dir)
+    path = workspace / "field_result.json"
+    try:
+        data = output_json(path) if path.is_file() and not path.is_symlink() else None
+    except RecursionError:
+        data = None
+    spec = output_json(task_dir / "input/field.json")
+    gold = output_json(task_dir / "reference/certificate.json")
+    valid = isinstance(data, dict) and set(data) == set(gold)
+    checks.append(check("field.format", valid, "第三阶段文件对象和字段"))
+    if not valid:
+        return checks
+
+    def counts(values, size):
+        return (
+            type(values) is list
+            and len(values) == size
+            and all(type(x) is int and x >= 0 for x in values)
+        )
+
+    h = data["histogram"]
+    checks.append(
+        check("field.histogram", counts(h, len(gold["histogram"])) and h == gold["histogram"], "逐档精确计数")
+    )
+    matrix = data["usage"]
+    shaped = (
+        type(matrix) is list
+        and len(matrix) == spec["width"] * spec["height"]
+        and all(counts(a, spec["alphabet"]) for a in matrix)
+    )
+    checks.append(check("field.usage", shaped and matrix == gold["usage"], "目标档位每个位置和编码的次数"))
+    samples = data["samples"]
+    complete = type(samples) is list and len(samples) == len(spec["quantiles"])
+    for n, expected in enumerate(gold["samples"]):
+        checks.append(
+            check(
+                "field.sample." + str(n),
+                complete and samples[n] == expected,
+                "第 " + str(n + 1) + " 份有序抽样",
+            )
+        )
     return checks

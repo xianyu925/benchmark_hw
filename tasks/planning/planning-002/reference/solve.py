@@ -96,3 +96,9 @@ review = dict(plan=witness, score=list(best), feasible=feasible, optimal=optimal
 (root / "review.json").write_text(
     json.dumps(review, ensure_ascii=False, indent=2) + "\n", encoding="utf8"
 )
+
+
+# Solve the deployment audit from the supplied field, without the checker certificate.
+from field import solve as audit_field
+
+(root / "field_result.json").write_text(json.dumps(audit_field(read("field.json"))), encoding="utf8")

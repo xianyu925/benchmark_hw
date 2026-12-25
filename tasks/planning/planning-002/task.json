@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "planning-002",
   "category": "planning",
-  "title": "优化十二站取送与载货里程",
+  "title": "优化十二站取送与载货里程与末端巡检闭环",
   "owner": "C",
   "status": "draft",
   "tool_profile": "filesystem_terminal",

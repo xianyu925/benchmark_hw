@@ -233,6 +233,10 @@ class MemberCTests(unittest.TestCase):
                 shutil.copytree(task / "input", w)
                 path = w / (out + ".json")
 
+                certificate = task / "reference/certificate.json"
+                if certificate.exists():
+                    shutil.copyfile(certificate, w / "field_result.json")
+
                 def accepted():
                     checks = evaluate(w, task)
                     self.assertTrue(any(c["kind"] == "goal" for c in checks))

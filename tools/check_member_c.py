@@ -31,6 +31,9 @@ def main():
             run = cli.prepare(tid)
             cli.write_json(run / "workspace" / (name + ".json"), candidate)
             cli.write_json(run / "workspace" / "review.json", review_case(tid, case == "counterexample"))
+            cert = cli.find_task(tid) / "reference/certificate.json"
+            if cert.exists():
+                cli.write_json(run / "workspace/field_result.json", cli.read_json(cert))
             cli.evaluate(run)
             index[tid][case] = save(run, case == "independent", case)
     folder = ROOT / "results/c-offline"

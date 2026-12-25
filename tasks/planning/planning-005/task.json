@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "planning-005",
   "category": "planning",
-  "title": "优化多批次上线峰值与累计等待",
+  "title": "优化多批次上线峰值与累计等待与上线后的冗余链路核算",
   "owner": "C",
   "status": "draft",
   "tool_profile": "filesystem_terminal",

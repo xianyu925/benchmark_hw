@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "planning-004",
   "category": "planning",
-  "title": "优化冷链装箱费用和冷箱占用",
+  "title": "优化冷链装箱费用和冷箱占用与冷库托盘铺排",
   "owner": "C",
   "status": "draft",
   "tool_profile": "filesystem_terminal",
