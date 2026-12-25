@@ -218,3 +218,20 @@ class FieldTests(unittest.TestCase):
                     v["orbits"][0][2] += 1
                     cli.write_json(ring, v)
                     self.assertEqual(failed(), ["ring.orbits"])
+                    shutil.copyfile(t / "reference/ring_expected.json", ring)
+
+                duo = w / "duo_result.json"
+                v = cli.read_json(duo)
+                duo.unlink()
+                self.assertEqual(failed(), ["duo.format"])
+                v["classes"][0][-1] += 1
+                cli.write_json(duo, v)
+                self.assertEqual(failed(), ["duo.classes"])
+                v["classes"][0][-1] -= 1
+                v["classes"].reverse()
+                cli.write_json(duo, v)
+                self.assertEqual(failed(), ["duo.classes"])
+                v["classes"].reverse()
+                v["classes"][0][1] = float(v["classes"][0][1])
+                cli.write_json(duo, v)
+                self.assertEqual(failed(), ["duo.classes"])

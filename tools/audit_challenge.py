@@ -85,7 +85,7 @@ def inspect(run):
                     raise ValueError("Container error: " + run.name)
         stats["final"] = native[-1]["type"] == "final" and native[-1]["reason"]["kind"] == "completed"
         if ex["timed_out"] and ex["elapsed_seconds"] >= CONFIG["budget_seconds"]:
-            state = "budget_exhausted"
+            state = "budget_exhausted" if failed else "accepted_at_timeout"
         elif not stats["final"] or seen or ex["exit_code"] != 0:
             state = "review_environment"
         else:
