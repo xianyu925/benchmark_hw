@@ -107,3 +107,9 @@ from field import solve as audit_field
 from joint import solve as joint_plan
 
 (root / "joint_result.json").write_text(json.dumps(joint_plan(read("joint.json"))), encoding="utf8")
+
+from ring import solve as ring_plan
+
+(root / "ring_result.json").write_text(
+    json.dumps(ring_plan(read("ring.json"), read("joint_result.json")["by_metrics"])), encoding="utf8"
+)
