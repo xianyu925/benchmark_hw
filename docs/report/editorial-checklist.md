@@ -7,7 +7,7 @@
 | 成员 | 负责类别 | 当前可见题目 | 可并入本文的真实模型结果 | 状态 |
 |---|---|---:|---|---|
 | A | code / environment | 13/13 ready | 13 题有效 pilot + 13 题正式 baseline + 13 参考解，另有 2 条环境受影响尝试 | 已完成本稿并归档 |
-| B | data / database | 13/13 ready | 13 条有效 pilot（12 通过、1 合理失败）+ 13 条正式 baseline（13 通过）+ 当前 13 参考解；另有 2 条 ACL 环境受影响 pilot、1 条修订前 pilot 与 1 个旧参考已归档排除 | 已提交 `work/member-b`（`fc27398`、`c84c2e9`）；详见 [B 交付与统稿素材](verifyflow-b-handoff.md) |
+| B | data / database | 13/13 ready | 13 条有效 pilot（10 通过、1 合理失败、2 超时）+ 13 条正式 baseline（11 通过、2 超时）+ 当前 13 参考解；难度重做后 hard 3 题：`data-006`/`data-007` baseline 超时，`database-002` 预算内通过但属 near-budget | 已提交 `work/member-b`（`fb41b73`）；见 [B 交付与统稿素材](verifyflow-b-handoff.md) 与 [B 难度分层](verifyflow-b-difficulty.md) |
 | C | documents / planning | 2 道原始 demo | 未提供 | 等 C 提交；C 同时维护共享评测配置 |
 | D | browser / api | 2 道原始 demo | 未提供 | 等 D 提交 |
 

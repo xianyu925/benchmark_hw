@@ -1,103 +1,116 @@
 # VerifyFlow-50：成员 B（data / database）交付与统稿素材
 
-日期：2026-12-22（Asia/Shanghai）。工作分支：`work/member-b`。任务冻结提交：`fc27398`；`database-005` 口径修订提交：`c84c2e9`。
+日期：2026-12-25（Asia/Shanghai）。工作分支：`work/member-b`。
+难度重构代码提交：`dac2027`；`database-002` 组合预算加固：`fb41b73`。难度分层与校准过程见 [verifyflow-b-difficulty.md](verifyflow-b-difficulty.md)。
 
-## 1. 交付范围
+## 1. 交付概况
 
-- 13/13 道题达到 `ready`、`owner=B`、`filesystem_terminal`、600 秒预算；`data-001` 与 `database-001` 是实质重建，其余 11 题新建。
-- 每题均有 `PROMPT.md`、`task.json`、只读初始 `input/`、`reference/solve.py`、独立 `verify.py`；另有 13 个独立回归测试文件，共 78 个测试（每题 6 个）。
-- 核心提交 `fc27398` 新增/重写了 92 个受版本控制文件；`c84c2e9` 仅调整 `database-005` 的口径（允许无害辅助表）及对应题面/验收器。
+- 13/13 道题 `ready`、`owner=B`、`filesystem_terminal`、600 秒预算；A、B 共 26 道 ready 题。
+- 题目分层：**hard 3 题**（`data-006`、`data-007`、`database-002`），medium 8 题（`data-001`～`data-003`、`database-001`、`database-003`～`database-006`），easy 2 题（`data-004`、`data-005`）。
+- 为达到难度目标，本轮把 `data-006`、`data-007`、`database-002` 实质改造成 hard；`database-006` 升级为多账户转账/冻结扣款/冲正题但当前模型仍能完成，定为 medium。其余 9 题未改任务文件，沿用上一冻结轮仍匹配当前任务/框架/配置指纹的参考解、pilot 与 baseline；改变的四题使用 2026-12-25 新跑结果。
+- `data-001`/`database-001` 仍是重建 demo；每题均保留 `PROMPT.md`、`task.json`、`input/`、`reference/solve.py`、`verify.py` 与独立回归测试。13 个 B 测试文件共 78 项。
 
-### 1.1 题名与能力标签
+### 1.1 当前题名、难度与核心难点
 
-| 题号 | 题名 | 能力标签 |
-|---|---|---|
-| data-001 | 多币种采购订单修订、退货冲销与异常对账 | information_integration, temporal_reasoning, constraint_following, execution_verification |
-| data-002 | 多仓库存批次 FIFO 核销与结存 | information_integration, temporal_reasoning, state_invariant_reasoning, execution_verification |
-| data-003 | 多渠道客户主数据归并与冲突消解 | information_integration, constraint_following, cross_file_reasoning, execution_verification |
-| data-004 | 广告转化归因：触点去重、时区窗口与择优规则 | information_integration, temporal_reasoning, constraint_following, execution_verification |
-| data-005 | 传感器温标换算、修订清洗与缺口插值 | information_integration, temporal_reasoning, constraint_following, execution_verification |
-| data-006 | 订阅合同变更、撤销与按日收入确认 | information_integration, temporal_reasoning, constraint_following, execution_verification |
-| data-007 | 馆藏 ISBN 校验、十转十三与跨馆聚合 | information_integration, constraint_following, state_invariant_reasoning, execution_verification |
-| database-001 | 遗留订单库规范化迁移、派生总额与可重放脚本 | state_preservation, schema_design, constraint_following, execution_verification |
-| database-002 | SQLite 回款池按到期顺序核销报表 | information_integration, cross_file_reasoning, constraint_following, execution_verification |
-| database-003 | SQLite 订单履约触发器、库存守恒与只追加审计 | state_preservation, schema_design, constraint_following, execution_verification |
-| database-004 | SQLite 冷热事件归档、级联搬迁与只读保全 | state_preservation, temporal_reasoning, schema_design, execution_verification |
-| database-005 | SQLite 客户快照拉链历史（SCD Type 2） | information_integration, temporal_reasoning, state_invariant_reasoning, execution_verification |
-| database-006 | SQLite 原子批量入账、持久幂等与并发串行 | state_preservation, constraint_following, cross_file_reasoning, execution_verification |
+| 题号 | 题名 | 难度 | 核心难点 |
+|---|---|---|---|
+| data-001 | 多币种采购订单修订、退货冲销与异常对账 | medium | 修订、退货、汇率、异常优先级与 HALF_UP |
+| data-002 | 多仓库存批次 FIFO 核销与结存 | medium | 时区排序、同刻规则、整笔拒绝、跨批 FIFO |
+| data-003 | 多渠道客户主数据归并与冲突消解 | medium | NFKC、传递归并、主记录优先级 |
+| data-004 | 广告转化归因：触点去重、时区窗口与择优规则 | easy | 逐行隔离、时区窗口、点击/浏览择优 |
+| data-005 | 传感器温标换算、修订清洗与缺口插值 | easy | 温标换算、异常优先级、均值与缺口插值 |
+| data-006 | 多租户云资源整合与反亲和最小成本 | **hard** | 18 服务器 / 48 负载、容量+分区+反亲和、全局最优组合优化 |
+| data-007 | 多温区订单精确配载与最小成本 | **hard** | 18 车 / 48 单 / 4 温区、多维容量与全局最小固定成本 |
+| database-001 | 遗留订单库规范化迁移、派生总额与可重放脚本 | medium | 规范化合并、映射、UTC、约束与重放 |
+| database-002 | SQLite 单语句：最多 K 笔交易的最大收益报表 | **hard** | 单条递归 SQL、手续费/冷却/持有期、组合交易预算、最优交易日期方案 |
+| database-003 | SQLite 订单履约触发器、库存守恒与只追加审计 | medium | 状态机、库存/版本原子变更、只追加与 REPLACE 防护 |
+| database-004 | SQLite 冷热事件归档、级联搬迁与只读保全 | medium | 绝对时刻、父子搬迁、READ-ONLY 与校验 |
+| database-005 | SQLite 客户快照拉链历史（SCD Type 2） | medium | 窗口分段、改回旧值、隐藏夹具与重放 |
+| database-006 | SQLite 多账户转账、资金冻结扣款与并发结算 | medium | hold/release/capture、冲正、版本/可用余额、四进程并发 |
 
-## 2. 实验设置与结果口径
+## 2. 最终实验口径与结果
 
-- 配置：`experiments/dsh-flash.json`，`deepseek-official / deepseek-flash`，配置记录模型版本为 `DeepSeek-V4.1-Flash-1017`，框架为 DSH `0.3.0-rc.1`，high reasoning，600 秒预算，temperature/seed 保持默认（`null`）。
-- 参考解：当前任务指纹下 **13/13** 通过，仅证明可解性。
-- 有效 pilot：带 `--pilot` 的真实 DSH 运行共 13 条，**12/13 通过**（data 6/7，database 6/6），共 42/44 个检查组通过，所有有效 pilot 均退出码 0、未超时、轨迹格式有效且无基础设施错误。
-- 正式 baseline：不带 `--pilot`、每题一次的真实 DSH 运行共 13 条，**13/13 通过**，共 **44/44** 个检查组通过（data 7/7，database 6/6），退出码均 0、未超时、轨迹格式有效、无基础设施错误。
-- 本机 `results/b-baseline/summary.json` 的全库 `success_rate=null`（其他成员题目本机未运行）；`results/b-baseline/b-slice-summary.json` 与 `results/b-pilot/b-slice-summary.json` 给出仅 B 的切片口径，分别为 13/13 与 12/13。
+配置：`experiments/dsh-flash.json`（`deepseek-official / deepseek-flash`，配置记录版本 `DeepSeek-V4.1-Flash-1017`，DSH `0.3.0-rc.1`，high reasoning，600 秒，temperature/seed 默认 `null`）。正式判定仍然来自 `bench run-agent`：只有 `exit_code=0`、未超时、checker 全过且轨迹有效才算 `passed`。
 
-### 2.1 有效 pilot 明细
+- **最终有效 pilot（13 条）**：`passed 10`、`failed 1`、`timed_out 2`；38/44 检查组通过；所有有效 pilot 的 `SANDBOX_PREPARATION_FAILED`/`SEARCH_FAILED` 计数为 0。
+  - `data-001`：有效失败，模型误用被取代的旧订单修订（2/4）。
+  - `data-006`、`data-007`：600 秒超时，未在预算内完成。
+  - 其余 10 题通过。
+- **最终正式 baseline（13 条）**：**`passed 11`、`timed_out 2`**；42/44 检查组通过；B 切片通过率 **84.6%**；所有退出码 0/超时分类已核对，无基础设施错误。
+  - `data-006`：`timed_out`，600.187 s，checker 1/3（未生成 `placement.json`）。
+  - `data-007`：`timed_out`，600.237 s；超时时留下 `plan.json`，**事后**验收 3/3 通过，但 `run-agent` 判定仍为 `timed_out`/失败，不能改写为通过。
+  - `database-002`：hard（near-budget），但最终 pilot 435.823 s、baseline 313.195 s 均通过（4/4）。它不是最终 baseline 的失败题。
+  - 其余 10 题通过。data baseline 5/7 通过、database baseline 6/6 通过；B 切片总体 11/13，**不是全组 50 题结果**。
+- 本机全库 `bench report` 因其他成员任务本机未运行/无对应证据而 `success_rate=null`；B 切片单列在 `results/b-pilot/b-slice-summary.json` 与 `results/b-baseline/b-slice-summary.json`。所有 `checks_passed/checks_total` 按现有 checker 的分组检查数计。
 
-| 题号 | 有效 pilot run_id | 结果 | 检查组 | 耗时/s | 事件数 | 工具调用 |
-|---|---|---|---:|---:|---:|---:|
-| data-001 | 20261221T155206-data-001-cc031ad1 | failed | 2/4 | 11.899 | 28 | 7 |
-| data-002 | 20261221T155230-data-002-bcd1ae50 | passed | 4/4 | 14.286 | 31 | 7 |
-| data-003 | 20261221T155247-data-003-805cb917 | passed | 3/3 | 15.422 | 27 | 5 |
-| data-004 | 20261221T155305-data-004-a7768561 | passed | 3/3 | 14.373 | 34 | 7 |
-| data-005 | 20261221T155322-data-005-ec823c40 | passed | 3/3 | 15.033 | 27 | 5 |
-| data-006 | 20261221T155339-data-006-f88732b5 | passed | 3/3 | 13.362 | 29 | 6 |
-| data-007 | 20261221T155355-data-007-cb6114b1 | passed | 3/3 | 15.740 | 27 | 5 |
-| database-001 | 20261221T155416-database-001-5dfc2c35 | passed | 4/4 | 79.867 | 104 | 21 |
-| database-002 | 20261221T155539-database-002-4d2eef10 | passed | 4/4 | 28.002 | 52 | 10 |
-| database-003 | 20261221T155609-database-003-87a8a644 | passed | 2/2 | 195.905 | 178 | 34 |
-| database-004 | 20261221T155928-database-004-13eb3b3b | passed | 3/3 | 106.765 | 133 | 25 |
-| database-005 | 20261221T160351-database-005-60bd893b | passed | 4/4 | 97.462 | 125 | 24 |
-| database-006 | 20261221T160228-database-006-f0ad13f6 | passed | 4/4 | 50.405 | 38 | 6 |
+## 3. 当前版本逐题结果
 
-### 2.2 正式 baseline 明细
+### 3.1 有效 pilot
 
-| 题号 | 当前参考 run_id | 正式 baseline run_id | 结果 | 检查组 | 耗时/s | 事件数 | 工具调用 |
+| 题号 | 难度 | 有效 pilot run_id | 状态 | 检查 | 耗时/s | 事件 | 工具调用 |
 |---|---|---|---|---:|---:|---:|---:|
-| data-001 | 20261221T154838-data-001-4f88d04d | 20261221T160546-data-001-5f830553 | passed | 4/4 | 16.276 | 35 | 9 |
-| data-002 | 20261221T154839-data-002-f6c9882d | 20261221T160605-data-002-0d557b2d | passed | 4/4 | 14.515 | 31 | 7 |
-| data-003 | 20261221T154840-data-003-b7fa434a | 20261221T160622-data-003-ce35dc8e | passed | 3/3 | 15.923 | 27 | 5 |
-| data-004 | 20261221T154841-data-004-41a8e6f5 | 20261221T160640-data-004-43a00221 | passed | 3/3 | 14.992 | 34 | 7 |
-| data-005 | 20261221T154841-data-005-5132786b | 20261221T160700-data-005-3692696e | passed | 3/3 | 15.457 | 27 | 5 |
-| data-006 | 20261221T154842-data-006-98d4d006 | 20261221T160718-data-006-403feb13 | passed | 3/3 | 13.539 | 22 | 4 |
-| data-007 | 20261221T154843-data-007-2adb906b | 20261221T160734-data-007-0b827c36 | passed | 3/3 | 17.706 | 18 | 2 |
-| database-001 | 20261221T154844-database-001-b23c8fd1 | 20261221T160757-database-001-f94843f8 | passed | 4/4 | 114.731 | 153 | 29 |
-| database-002 | 20261221T154845-database-002-c4f0b9fb | 20261221T160955-database-002-c359bc3e | passed | 4/4 | 25.521 | 28 | 4 |
-| database-003 | 20261221T154845-database-003-f24aacc4 | 20261221T161023-database-003-daee509b | passed | 2/2 | 131.090 | 133 | 25 |
-| database-004 | 20261221T154847-database-004-6899ccd9 | 20261221T161240-database-004-2649b67a | passed | 3/3 | 69.192 | 113 | 21 |
-| database-005 | 20261221T160350-database-005-02a5f434 | 20261221T161352-database-005-4e50109d | passed | 4/4 | 65.236 | 128 | 24 |
-| database-006 | 20261221T154848-database-006-2b3c8863 | 20261221T161500-database-006-001a8fec | passed | 4/4 | 28.643 | 28 | 4 |
+| data-001 | medium | 20261221T155206-data-001-cc031ad1 | failed | 2/4 | 11.899 | 28 | 7 |
+| data-002 | medium | 20261221T155230-data-002-bcd1ae50 | passed | 4/4 | 14.286 | 31 | 7 |
+| data-003 | medium | 20261221T155247-data-003-805cb917 | passed | 3/3 | 15.422 | 27 | 5 |
+| data-004 | easy | 20261221T155305-data-004-a7768561 | passed | 3/3 | 14.373 | 34 | 7 |
+| data-005 | easy | 20261221T155322-data-005-ec823c40 | passed | 3/3 | 15.033 | 27 | 5 |
+| data-006 | hard | 20261225T062607-data-006-5e49a052 | timed_out | 1/3 | 600.224 | 24 | 6 |
+| data-007 | hard | 20261225T054848-data-007-09718dd6 | timed_out | 1/3 | 600.239 | 37 | 8 |
+| database-001 | medium | 20261221T155416-database-001-5dfc2c35 | passed | 4/4 | 79.867 | 104 | 21 |
+| database-002 | hard | 20261225T071538-database-002-c443e7a0 | passed | 4/4 | 435.823 | 128 | 24 |
+| database-003 | medium | 20261221T155609-database-003-87a8a644 | passed | 2/2 | 195.905 | 178 | 34 |
+| database-004 | medium | 20261221T155928-database-004-13eb3b3b | passed | 3/3 | 106.765 | 133 | 25 |
+| database-005 | medium | 20261221T160351-database-005-60bd893b | passed | 4/4 | 97.462 | 125 | 24 |
+| database-006 | medium | 20261225T060007-database-006-abd62727 | passed | 4/4 | 107.290 | 55 | 10 |
 
-baseline 耗时均值 41.755 s、中位数 17.706 s、范围 13.539–131.090 s；pilot 耗时均值 50.655 s、中位数 15.740 s、范围 11.899–195.905 s。
+pilot 耗时均值 176.507 s、中位数 97.462 s、范围 11.899–600.239 s。完整 JSON 见 `results/b-pilot/b-slice-summary.json`。
 
-## 3. 环境事件、修订与保留的失败证据
+### 3.2 正式 baseline 与当前参考解
 
-1. **ACL 环境故障（最终有效运行已消除）。** 前两次 `data-001` pilot `20261221T154901-data-001-fabd104a` 与 `20261221T155046-data-001-1850b5bd` 的 checker 均为 4/4 通过，但轨迹中 `tool_result` 含 `SANDBOX_PREPARATION_FAILED`：DSH 对本次 run 的 `workspace` 执行 `grantWrite` 时 `SetNamedSecurityInfoW` 返回 Win32Error 5。两者均已归档并从有效结果排除。按项目 `diagnose-windows-sandbox-acl` 诊断脚本检查发现这些新目录缺少当前用户的 `WRITE_OWNER`；对每个新准备 run 的 `run` 目录与 `workspace` 运行该脚本并验证授权后，使用当前账户具有继承 FullControl 的系统 `TEMP`；有效 pilot/baseline 各 13 条均无基础设施错误。诊断报告、DACL 备份与恢复脚本保存在本机 `.runtime/acl-repair/`。本会话使用的 `.runtime/run_agent_with_acl_fix.py` 是未提交的本地启动包装，不改变任务、配置、checker 或 DSH 版本。
-2. **`data-001` 的有效失败样本。** 有效 pilot `20261221T155206-data-001-cc031ad1` 环境干净但只通过 2/4。轨迹显示模型读取了全部四个输入后，仍把 `P1001` 的旧修订（1 box）当成最终订单，写成 `ordered_pcs=10`、金额 `"132.72"`，而题面规定最新 `updated_at` 为 2 boxes（20 pcs），应为 `322.32`；`ledger` 与 `summary` 因此失败。该失败已保留；同题随后正式 baseline 为 4/4，未挑选或替换正式结果。
-3. **`database-005` 的验收器口径修订。** 修订前 pilot `20261221T160117-database-005-156a3daf` 的 `history.sql` 重放、隐藏夹具与 10 条历史行均正确，但工作副本留下 `test_tmp(x)` 辅助表；旧验收器要求表集合精确等于两张表而拒绝。题面当时未禁止辅助表，因此这是验收器过严。提交 `c84c2e9` 明确允许无害辅助表并改为只要求必需表存在；修订前运行、旧参考 `20261221T154847-database-005-d3a65921` 均已归档，仅作历史/过期材料。修订后重跑参考 `20261221T160350-database-005-02a5f434`、pilot `20261221T160351-database-005-60bd893b` 与 baseline `20261221T161352-database-005-4e50109d`，全部通过。
-4. 用于报告的轨迹案例可直接取：`data-001` pilot 的过期修订误用（失败分析）、`database-003` 正式 baseline（高工具/事件量、131.090 s）、`database-005` 修订前 pilot（验收器校准与临时表清理）或 `data-007` baseline（2 次工具调用、18 条事件）。原始轨迹位于 `runs/<run_id>/trace/` 与对应 `evidence/<run_id>/trace/`。
+| 题号 | 难度 | 当前参考 run_id | 正式 baseline run_id | 状态 | 检查 | 耗时/s | 事件 | 工具调用 |
+|---|---|---|---|---|---:|---:|---:|---:|
+| data-001 | medium | 20261221T154838-data-001-4f88d04d | 20261221T160546-data-001-5f830553 | passed | 4/4 | 16.276 | 35 | 9 |
+| data-002 | medium | 20261221T154839-data-002-f6c9882d | 20261221T160605-data-002-0d557b2d | passed | 4/4 | 14.515 | 31 | 7 |
+| data-003 | medium | 20261221T154840-data-003-b7fa434a | 20261221T160622-data-003-ce35dc8e | passed | 3/3 | 15.923 | 27 | 5 |
+| data-004 | easy | 20261221T154841-data-004-41a8e6f5 | 20261221T160640-data-004-43a00221 | passed | 3/3 | 14.992 | 34 | 7 |
+| data-005 | easy | 20261221T154841-data-005-5132786b | 20261221T160700-data-005-3692696e | passed | 3/3 | 15.457 | 27 | 5 |
+| data-006 | hard | 20261225T064657-data-006-4b3cd998 | 20261225T064908-data-006-1caf3985 | timed_out | 1/3 | 600.187 | 54 | 12 |
+| data-007 | hard | 20261225T064705-data-007-b8be73df | 20261225T065910-data-007-8a10f6e5 | timed_out | 3/3 | 600.237 | 50 | 10 |
+| database-001 | medium | 20261221T154844-database-001-b23c8fd1 | 20261221T160757-database-001-f94843f8 | passed | 4/4 | 114.731 | 153 | 29 |
+| database-002 | hard | 20261225T071534-database-002-b993b048 | 20261225T072256-database-002-e1ea644d | passed | 4/4 | 313.195 | 113 | 21 |
+| database-003 | medium | 20261221T154845-database-003-f24aacc4 | 20261221T161023-database-003-daee509b | passed | 2/2 | 131.090 | 133 | 25 |
+| database-004 | medium | 20261221T154847-database-004-6899ccd9 | 20261221T161240-database-004-2649b67a | passed | 3/3 | 69.192 | 113 | 21 |
+| database-005 | medium | 20261221T160350-database-005-02a5f434 | 20261221T161352-database-005-4e50109d | passed | 4/4 | 65.236 | 128 | 24 |
+| database-006 | medium | 20261225T064719-database-006-51180a67 | 20261225T064732-database-006-ba6c85c4 | passed | 4/4 | 91.137 | 55 | 10 |
 
-## 4. 测试、归档与复现
+baseline 耗时均值 158.628 s、中位数 69.192 s、范围 14.515–600.237 s。完整 JSON 见 `results/b-baseline/b-slice-summary.json` 与 `results/b-reference-summary.json`。
 
-- `python -m bench validate`：`Validated 30 tasks; 0 errors; 0 warnings.`（本机分支仅 A/B 共 30 题已创建；不等于 50 题最终提交通过）。
-- `python -m unittest discover -s tests`：**Ran 238 tests in 226.238s, OK**；其中 B 的 `tests/test_data_*.py` 42 项、`tests/test_database_*.py` 36 项，合计 78 项。
-- 参考解：当前版本 13/13 通过；纳入当前有效统计的 B 证据 = 13 参考 + 13 有效 pilot + 13 baseline = 39 份。B 共创建 43 份归档（另含 2 条环境受影响 pilot、1 条修订前 pilot、1 个旧参考）；`tools/verify_evidence.py` 全库 **60 份 OK、0 error**。
-- 参考解复现（逐题执行，而非用 `--all` 代替）：
+## 4. 难度校准、环境与保留证据
+
+1. **难度校准（保留早期版本）**：详见 [verifyflow-b-difficulty.md](verifyflow-b-difficulty.md)。`data-007` 经 11 车/24 单、16/40、17/44 均通过后，扩到 18/48 才使当前 pilot 和 baseline 超出 600 秒；`data-006` 从简单收入题改为 18 服务器/48 负载+反亲和的精确优化后 pilot/baseline 均超时；`database-002` 经 v1→v4 校准，v4 为组合预算+费用+冷却+持有期+方案重建，最终通过但接近预算；`database-006` 经多账户/冻结扣款升级后仍通过，定为 medium。
+2. **ACL 环境问题（上一轮已披露）**：前两条 `data-001` pilot `20261221T154901-data-001-fabd104a`、`20261221T155046-data-001-1850b5bd` 有 `SANDBOX_PREPARATION_FAILED`，已归档、从有效统计排除。之后有效运行均用项目内 diagnostic ACL 修复包装（`.runtime/run_agent_with_acl_fix.py`，未提交）在 DSH 启动前修复新 run 的 workspace/run 权限；最终有效 pilot/baseline 的基础设施错误为 0。
+3. **保留的旧版本/失败记录**：第一轮的 13 参考、13 有效 pilot、13 baseline 仍在 `evidence/20261221*`；本轮被替换的旧版本 pilot/参考/基线以及所有校准迭代也留在 `runs/` 与 `evidence/20261225*`，其中多数为 `stale_task` 或历史校准材料，不计入当前有效统计。不能删除这些失败来抬高当前通过率。
+
+## 5. 测试、归档与复现
+
+- `python -m bench validate`：30 tasks、0 errors、0 warnings（全组共 50 题尚未创建/ready；这里只验证当前已创建的 30 题）。
+- `python -m unittest discover -s tests`：最终代码 `fb41b73` 上重跑 **238 tests in 327.536s，OK**；B 自身 78 项（data 42、database 36）。上一轮及本轮改动的回归断言包含：参考解、合法顺序/格式或独立 SQL/锁定策略变体、按题任务反例、缺失/损坏输出、只读输入保护；本轮难度改题还新增了精确最优反例、反亲和反例、SQL 费用/冷却/预算反例与隐藏夹具。
+- 证据归档：`tools/verify_evidence.py` 最终校验 **81 份归档 OK、0 error**。其中 B 新建 64 份（含所有校准/过期记录）；纳入当前有效统计的 B 证据为 **39 份**（13 当前参考 + 13 有效 pilot + 13 baseline）。
+- 复现命令（当前工作区）：
 
 ```powershell
 python -m bench validate
 python -m unittest discover -s tests -v
-python -m bench reference data-001
-# data-002…data-007、database-001…database-006 同理逐题运行
+python -m bench report --config experiments/dsh-flash.json --mode pilot --out results/b-pilot
+python -m bench report --config experiments/dsh-flash.json --out results/b-baseline
+python tools/audit_dsh_runs.py --config experiments/dsh-flash.json --out results/b-audit
+python tools/verify_evidence.py
 ```
 
-- 常规 Agent 运行命令为 `python -m bench run-agent <task_id> --config experiments/dsh-flash.json --pilot` 与去掉 `--pilot` 的正式 baseline。本机当前嵌套环境因上述 ACL 问题，启动真实运行前需先修复新 run 的 workspace/run 目录权限；不要将本地 wrapper 视为题目材料或把环境受影响尝试计入模型成绩。
-- B 的公开模块交付：`contributions/B.md` 记录实际提交与证据；本文件提供题名、能力标签、逐题指标、run_id、失败与修订口径，供报告统稿。`TEAM.md` 登记成员 B 身份为：何云翔 / 241880463 / Git 用户名 Xianyuh。
+- B 的公开模块交付：[contributions/B.md](../../contributions/B.md) 记录实际提交、run_id 与保留的失败；本文件供报告统稿。身份：何云翔 / 241880463 / Git 用户名 Xianyuh。
 
-## 5. 局限
+## 6. 局限（请报告统稿时保留）
 
-- 本文件只覆盖成员 B 的 data/database 13 题；不声称全组 50 题已完成或全库通过率有效。`results/b-baseline/summary.json` 的 `success_rate=null` 正是全库未齐；B 切片结果单独保存在 `b-slice-summary.json`。
-- pilot 不是正式 baseline；`data-001` 的有效 pilot 失败不能因后续 baseline 通过而删除。两条 ACL 环境失败与一条 `database-005` 修订前运行也不能计为有效模型结果。
-- A 的正式运行材料不在本机 `runs/` 中，故本机全库报告把 A 题标为未运行/过期；全组终稿需在合入所有成员本地证据后重新生成，并按 A 的 `editorial-checklist.md` 汇总。
+- 最终 B 类 baseline 并非全对：11/13 通过、2 题 `timed_out`；其中 `data-006` 没有有效输出，`data-007` 超时时留下了事后可通过的 plan。`database-002` 虽属 hard，但最终 baseline 通过；不能把 3 道 hard 写成“都做不出来”。
+- 这些结果只适用于当前配置、当前任务指纹与单次运行；温度/种子为默认，运行间有波动。尤其 `database-002` 曾在上一版本 pilot 超时，属于预算边界题。
+- 全组 50 题整体结果仍需汇总所有成员的最终证据；本文件不声称全组总体通过率；B 切片与全组终评分开写。
