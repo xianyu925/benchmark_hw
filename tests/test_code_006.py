@@ -14,9 +14,9 @@ from bench import cli
 SOURCE = cli.ROOT
 TASK_ID = "code-006"
 
-# A deliberately different correct implementation: a mutable account object with one
-# handler method per event type, instead of the reference's linear replay loop.
-ALT_LEDGER = r'''class LedgerError(Exception):
+# v2 reference-quality implementation without `at` / automatic expiry, kept as a
+# regression candidate: treating the new fields as extra keys must now be rejected.
+V2_LEDGER = r'''class LedgerError(Exception):
     pass
 
 
@@ -139,6 +139,159 @@ def rebuild(events):
     return final
 '''
 
+# Independent correct v3 implementation: one handler method per event type, a mutable
+# account object, and a min-heap of deadlines (the reference scans its hold table).
+ALT_LEDGER = r'''import heapq
+
+
+class LedgerError(Exception):
+    pass
+
+
+AMOUNT_TYPES = ("credit", "debit", "hold")
+KINDS = AMOUNT_TYPES + ("capture", "release", "reversal")
+
+
+def _text(value):
+    return isinstance(value, str) and value != ""
+
+
+def _require(condition, message):
+    if not condition:
+        raise LedgerError(message)
+
+
+def _examined(event):
+    _require(isinstance(event, dict), "event must be a dict")
+    _require(all(key in event for key in ("event_id", "account", "seq", "type", "at")),
+             "missing common field")
+    _require(_text(event["event_id"]) and _text(event["account"]), "bad identifier")
+    _require(type(event["seq"]) is int and event["seq"] > 0, "bad seq")
+    _require(type(event["at"]) is int and event["at"] >= 0, "bad at")
+    kind = event["type"]
+    _require(isinstance(kind, str) and kind in KINDS, "bad type")
+    if kind in AMOUNT_TYPES or kind == "capture":
+        _require(type(event.get("amount")) is int and event["amount"] > 0, "bad amount")
+    if kind == "reversal":
+        _require(_text(event.get("reverses")), "bad reverses")
+    if kind in ("capture", "release"):
+        _require(_text(event.get("target")), "bad target")
+    if kind == "hold" and "expires_at" in event:
+        deadline = event["expires_at"]
+        _require(type(deadline) is int and deadline >= 0 and deadline > event["at"],
+                 "bad expires_at")
+    return event
+
+
+class _LedgerState:
+    def __init__(self):
+        self.available = 0
+        self.held = 0
+        self.hold_left = {}
+        self.hold_released = set()
+        self.hold_expired = set()
+        self.deadlines = []
+        self.originals = {}
+        self.refunded = set()
+
+    def _reference_hold(self, event):
+        target = event["target"]
+        _require(target in self.hold_left, "target is not an earlier hold of this account")
+        return target
+
+    def _advance_to(self, moment):
+        while self.deadlines and self.deadlines[0][0] <= moment:
+            _, _, target = heapq.heappop(self.deadlines)
+            if target in self.hold_released or target in self.hold_expired:
+                continue
+            self.hold_expired.add(target)
+            self.available += self.hold_left[target]
+            self.held -= self.hold_left[target]
+            self.hold_left[target] = 0
+
+    def apply(self, event):
+        self._advance_to(event["at"])
+        getattr(self, "_apply_" + event["type"])(event)
+        _require(self.available >= 0 and self.held >= 0, "negative ledger state")
+
+    def _apply_credit(self, event):
+        self.available += event["amount"]
+        self.originals[event["event_id"]] = ("credit", event["amount"])
+
+    def _apply_debit(self, event):
+        _require(self.available >= event["amount"], "debit exceeds available")
+        self.available -= event["amount"]
+        self.originals[event["event_id"]] = ("debit", event["amount"])
+
+    def _apply_hold(self, event):
+        _require(self.available >= event["amount"], "hold exceeds available")
+        self.available -= event["amount"]
+        self.held += event["amount"]
+        self.hold_left[event["event_id"]] = event["amount"]
+        if "expires_at" in event:
+            heapq.heappush(self.deadlines, (event["expires_at"], event["seq"], event["event_id"]))
+
+    def _apply_capture(self, event):
+        target = self._reference_hold(event)
+        _require(target not in self.hold_released, "hold was released")
+        _require(target not in self.hold_expired, "hold has expired")
+        _require(self.hold_left[target] >= event["amount"], "capture exceeds hold remainder")
+        self.hold_left[target] -= event["amount"]
+        self.held -= event["amount"]
+
+    def _apply_release(self, event):
+        target = self._reference_hold(event)
+        _require(target not in self.hold_released, "hold was already released")
+        _require(target not in self.hold_expired, "hold has expired")
+        _require(self.hold_left[target] > 0, "nothing left to release")
+        self.available += self.hold_left[target]
+        self.held -= self.hold_left[target]
+        self.hold_left[target] = 0
+        self.hold_released.add(target)
+
+    def _apply_reversal(self, event):
+        target = event["reverses"]
+        _require(target in self.originals, "reversal target is not an earlier credit or debit")
+        _require(target not in self.refunded, "original was already reversed")
+        kind, amount = self.originals[target]
+        if kind == "credit":
+            _require(self.available >= amount, "reversal would overdraw available")
+            self.available -= amount
+        else:
+            self.available += amount
+        self.refunded.add(target)
+
+
+def rebuild(events):
+    _require(isinstance(events, list), "events must be a list")
+    chosen = {}
+    for raw in events:
+        event = _examined(raw)
+        identity = event["event_id"]
+        if identity in chosen:
+            _require(chosen[identity] == event, "conflicting duplicate event_id")
+        else:
+            chosen[identity] = event
+
+    grouped = {}
+    for event in chosen.values():
+        grouped.setdefault(event["account"], []).append(event)
+
+    final = {}
+    for account, rows in grouped.items():
+        ordered = sorted(rows, key=lambda row: row["seq"])
+        _require([row["seq"] for row in ordered] == list(range(1, len(ordered) + 1)),
+                 "seq must be exactly 1..n")
+        _require(all(ordered[index]["at"] <= ordered[index + 1]["at"]
+                     for index in range(len(ordered) - 1)),
+                 "at must be non-decreasing in seq order")
+        state = _LedgerState()
+        for row in ordered:
+            state.apply(row)
+        final[account] = {"available": state.available, "held": state.held}
+    return final
+'''
+
 
 def _mutated(*replacements):
     """Return ALT_LEDGER with targeted edits, failing loudly if an anchor moved."""
@@ -150,14 +303,13 @@ def _mutated(*replacements):
     return text
 
 
-# Near-miss implementation: captures reduce the hold remainder but never leave held.
+# ---- v2 near-misses (must still be rejected by the extended verifier) --------
 MUT_IGNORE_CAPTURE_HELD = _mutated((
     '        self.hold_left[target] -= event["amount"]\n'
     '        self.held -= event["amount"]\n',
     '        self.hold_left[target] -= event["amount"]\n',
 ))
 
-# Near-miss implementation: capture credits the money back to available.
 MUT_CAPTURE_REFUNDS_AVAILABLE = _mutated((
     '        self.hold_left[target] -= event["amount"]\n'
     '        self.held -= event["amount"]\n',
@@ -166,7 +318,6 @@ MUT_CAPTURE_REFUNDS_AVAILABLE = _mutated((
     '        self.available += event["amount"]\n',
 ))
 
-# Near-miss implementation: a debit may consume held money once available runs out.
 MUT_DEBIT_SPENDS_HELD = _mutated((
     '    def _apply_debit(self, event):\n'
     '        _require(self.available >= event["amount"], "debit exceeds available")\n'
@@ -180,7 +331,6 @@ MUT_DEBIT_SPENDS_HELD = _mutated((
     '        self.originals[event["event_id"]] = ("debit", event["amount"])\n',
 ))
 
-# Near-miss implementation: reversing a credit may consume held money.
 MUT_REVERSAL_USES_HELD = _mutated((
     '        if kind == "credit":\n'
     '            _require(self.available >= amount, "reversal would overdraw available")\n'
@@ -196,11 +346,12 @@ MUT_REVERSAL_USES_HELD = _mutated((
     '            self.available += amount\n',
 ))
 
-# Near-miss implementation: release pays out the remainder but never clears the hold.
+# release pays the remainder out but never clears the hold, so it can repeat.
 MUT_REPEATABLE_RELEASE = _mutated((
     '    def _apply_release(self, event):\n'
     '        target = self._reference_hold(event)\n'
     '        _require(target not in self.hold_released, "hold was already released")\n'
+    '        _require(target not in self.hold_expired, "hold has expired")\n'
     '        _require(self.hold_left[target] > 0, "nothing left to release")\n'
     '        self.available += self.hold_left[target]\n'
     '        self.held -= self.hold_left[target]\n'
@@ -208,12 +359,14 @@ MUT_REPEATABLE_RELEASE = _mutated((
     '        self.hold_released.add(target)\n',
     '    def _apply_release(self, event):\n'
     '        target = self._reference_hold(event)\n'
+    '        _require(target not in self.hold_released, "hold was already released")\n'
+    '        _require(target not in self.hold_expired, "hold has expired")\n'
     '        _require(self.hold_left[target] > 0, "nothing left to release")\n'
     '        self.available += self.hold_left[target]\n',
 ))
 
-# Near-miss implementation: credit events are also registered as capturable/releasable
-# targets, and the non-negativity guard is relaxed so the bogus state is returned.
+# credit events are registered as capturable/releasable targets and the non-negativity
+# guard is relaxed so the bogus state is returned instead of being rejected.
 MUT_NON_HOLD_TARGETS = _mutated((
     '    def _apply_credit(self, event):\n'
     '        self.available += event["amount"]\n'
@@ -227,7 +380,6 @@ MUT_NON_HOLD_TARGETS = _mutated((
     '        pass\n',
 ))
 
-# Near-miss implementation: holds are registered as reversible originals too.
 MUT_REVERSAL_OF_HOLD = _mutated((
     '        self.held += event["amount"]\n'
     '        self.hold_left[event["event_id"]] = event["amount"]\n',
@@ -236,7 +388,7 @@ MUT_REVERSAL_OF_HOLD = _mutated((
     '        self.originals[event["event_id"]] = ("hold", event["amount"])\n',
 ))
 
-# Near-miss implementation: correct results, but it stamps the caller's first event.
+# Correct results, but it stamps the caller's first event.
 MUT_MUTATES_INPUT = _mutated((
     '        final[account] = {"available": state.available, "held": state.held}\n'
     '    return final\n',
@@ -244,6 +396,76 @@ MUT_MUTATES_INPUT = _mutated((
     '    if events and isinstance(events[0], dict):\n'
     '        events[0]["touched"] = True\n'
     '    return final\n',
+))
+
+# ---- v3 expiry near-misses ----------------------------------------------------
+MUT_EXPIRY_BOUNDARY_STRICT_LT = _mutated((
+    '        while self.deadlines and self.deadlines[0][0] <= moment:\n',
+    '        while self.deadlines and self.deadlines[0][0] < moment:\n',
+))
+
+MUT_EXPIRY_WITHOUT_REFUND = _mutated((
+    '            self.hold_expired.add(target)\n'
+    '            self.available += self.hold_left[target]\n'
+    '            self.held -= self.hold_left[target]\n'
+    '            self.hold_left[target] = 0\n',
+    '            self.hold_expired.add(target)\n'
+    '            self.hold_left[target] = 0\n',
+))
+
+MUT_EXPIRED_STILL_CAPTURABLE = _mutated((
+    '            self.hold_expired.add(target)\n'
+    '            self.available += self.hold_left[target]\n'
+    '            self.held -= self.hold_left[target]\n'
+    '            self.hold_left[target] = 0\n',
+    '            self.hold_expired.add(target)\n'
+    '            self.available += self.hold_left[target]\n'
+    '            self.held -= self.hold_left[target]\n',
+), (
+    '        _require(target not in self.hold_released, "hold was released")\n'
+    '        _require(target not in self.hold_expired, "hold has expired")\n'
+    '        _require(self.hold_left[target] >= event["amount"], "capture exceeds hold remainder")\n',
+    '        _require(target not in self.hold_released, "hold was released")\n'
+    '        _require(self.hold_left[target] >= event["amount"], "capture exceeds hold remainder")\n',
+), (
+    '        _require(self.available >= 0 and self.held >= 0, "negative ledger state")\n',
+    '        pass\n',
+))
+
+MUT_ONLY_ONE_EXPIRY_PER_EVENT = _mutated((
+    '        while self.deadlines and self.deadlines[0][0] <= moment:\n',
+    '        if self.deadlines and self.deadlines[0][0] <= moment:\n',
+))
+
+MUT_EXPIRY_AFTER_ACTION = _mutated((
+    '    def apply(self, event):\n'
+    '        self._advance_to(event["at"])\n'
+    '        getattr(self, "_apply_" + event["type"])(event)\n'
+    '        _require(self.available >= 0 and self.held >= 0, "negative ledger state")\n',
+    '    def apply(self, event):\n'
+    '        getattr(self, "_apply_" + event["type"])(event)\n'
+    '        self._advance_to(event["at"])\n'
+    '        _require(self.available >= 0 and self.held >= 0, "negative ledger state")\n',
+))
+
+MUT_NO_AUTO_EXPIRY = _mutated((
+    '        while self.deadlines and self.deadlines[0][0] <= moment:\n',
+    '        while False and self.deadlines and self.deadlines[0][0] <= moment:\n',
+))
+
+MUT_AT_ORDER_UNCHECKED = _mutated((
+    '        _require(all(ordered[index]["at"] <= ordered[index + 1]["at"]\n'
+    '                     for index in range(len(ordered) - 1)),\n'
+    '                 "at must be non-decreasing in seq order")\n',
+    '        pass\n',
+))
+
+MUT_EXPIRES_AT_UNVALIDATED = _mutated((
+    '    if kind == "hold" and "expires_at" in event:\n'
+    '        deadline = event["expires_at"]\n'
+    '        _require(type(deadline) is int and deadline >= 0 and deadline > event["at"],\n'
+    '                 "bad expires_at")\n',
+    '    pass\n',
 ))
 
 STUB_EMPTY = "class LedgerError(Exception):\n    pass\n\ndef rebuild(events):\n    return {}\n"
@@ -350,6 +572,20 @@ class Code006Tests(unittest.TestCase):
             "hold_partial_capture_then_release",
             "multi_hold_interleaved",
             "extra_keys_and_references_ignored",
+            "expiry_boundary_t_minus_1_capture_ok",
+            "expiry_at_deadline_releases_before_event",
+            "expiry_after_partial_capture_releases_rest",
+            "expiry_unlocks_credit_reversal",
+            "release_before_deadline_prevents_expiry",
+            "batch_expiry_sweeps_all_due_holds",
+            "multi_holds_different_deadlines_interleaved",
+            "expiry_takes_no_sequence_slot",
+            "same_time_events_expire_once",
+            "fully_captured_hold_expiry_is_noop",
+            "hold_without_expires_at_never_expires",
+            "hold_created_at_deadline_not_immediately_expired",
+            "non_hold_expires_at_is_ignored",
+            "cross_account_clocks_independent",
         ):
             self.assertIn(required, valid_ids)
         for required in (
@@ -368,6 +604,26 @@ class Code006Tests(unittest.TestCase):
             "reversal_targets_capture",
             "capture_targets_credit",
             "release_targets_credit",
+            "missing_at",
+            "at_bool_true",
+            "at_float",
+            "at_negative",
+            "duplicate_copy_missing_at",
+            "duplicate_conflict_at",
+            "at_decreases_in_seq_order",
+            "at_decreases_when_input_list_reordered",
+            "hold_expires_at_equals_at",
+            "hold_expires_at_before_at",
+            "hold_expires_at_bool",
+            "hold_expires_at_float",
+            "capture_at_expiry_boundary_is_expired",
+            "release_at_expiry_boundary_is_expired",
+            "capture_after_expiry_later",
+            "release_after_expiry_later",
+            "capture_after_expiry_when_other_event_at_deadline",
+            "reversal_credit_still_blocked_before_deadline",
+            "debit_still_blocked_before_deadline",
+            "reversal_credit_blocked_after_expiry_when_value_spent",
         ):
             self.assertIn(required, invalid_ids)
 
@@ -379,7 +635,7 @@ class Code006Tests(unittest.TestCase):
         self.assertTrue(any(item["kind"] == "goal" for item in result["checks"]))
         self.assertTrue(any(item["kind"] == "constraint" for item in result["checks"]))
 
-    def test_02_independent_handler_object_solution_passes(self):
+    def test_02_independent_handler_heap_solution_passes(self):
         result = self.evaluate_candidate({"ledger.py": ALT_LEDGER})
         self.assertEqual(result["checker_status"], "ok", result)
         self.assertTrue(result["checker_success"], result)
@@ -420,7 +676,7 @@ class Code006Tests(unittest.TestCase):
         self.assertTrue(any(item["kind"] == "goal" and item["passed"]
                             for item in result["checks"]))
 
-    def test_07_capture_and_release_value_transfers_are_checked(self):
+    def test_07_v2_capture_and_release_mutants_are_still_rejected(self):
         cases = (
             (
                 "capture_leaves_held_untouched",
@@ -445,7 +701,7 @@ class Code006Tests(unittest.TestCase):
                 self.assert_rejected_with(self.evaluate_candidate({"ledger.py": source}),
                                           failing_ids)
 
-    def test_08_held_money_is_not_available_money(self):
+    def test_08_v2_held_money_is_not_available_money(self):
         cases = (
             (
                 "debit_spends_held",
@@ -464,7 +720,7 @@ class Code006Tests(unittest.TestCase):
                 self.assert_rejected_with(self.evaluate_candidate({"ledger.py": source}),
                                           failing_ids)
 
-    def test_09_reference_target_type_mutants_are_rejected(self):
+    def test_09_v2_reference_target_type_mutants_are_rejected(self):
         cases = (
             (
                 "credits_treated_as_capturable_holds",
@@ -487,6 +743,78 @@ class Code006Tests(unittest.TestCase):
             self.evaluate_candidate({"ledger.py": MUT_MUTATES_INPUT}),
             ("arguments_not_mutated",),
         )
+
+    def test_11_v2_solution_without_time_and_expiry_fails(self):
+        result = self.evaluate_candidate({"ledger.py": V2_LEDGER})
+        self.assert_rejected_with(
+            result,
+            ("ledger_expiry_unlocks_credit_reversal", "reject_missing_at",
+             "reject_hold_expires_at_equals_at", "reject_capture_at_expiry_boundary_is_expired"),
+        )
+
+    def test_12_expiry_boundary_refund_and_sweep_mutants_are_rejected(self):
+        cases = (
+            (
+                "boundary_uses_strict_less_than",
+                MUT_EXPIRY_BOUNDARY_STRICT_LT,
+                ("ledger_expiry_unlocks_credit_reversal",
+                 "reject_capture_at_expiry_boundary_is_expired"),
+            ),
+            (
+                "expiry_does_not_return_funds",
+                MUT_EXPIRY_WITHOUT_REFUND,
+                ("ledger_expiry_at_deadline_releases_before_event",
+                 "ledger_expiry_unlocks_credit_reversal"),
+            ),
+            (
+                "expired_hold_is_still_capturable",
+                MUT_EXPIRED_STILL_CAPTURABLE,
+                ("reject_capture_at_expiry_boundary_is_expired",
+                 "reject_capture_after_expiry_later"),
+            ),
+            (
+                "only_one_due_hold_is_expired_per_event",
+                MUT_ONLY_ONE_EXPIRY_PER_EVENT,
+                ("ledger_batch_expiry_sweeps_all_due_holds",),
+            ),
+            (
+                "expiry_happens_after_the_event_action",
+                MUT_EXPIRY_AFTER_ACTION,
+                ("ledger_expiry_at_deadline_releases_before_event",
+                 "reject_capture_at_expiry_boundary_is_expired"),
+            ),
+            (
+                "automatic_expiry_is_missing",
+                MUT_NO_AUTO_EXPIRY,
+                ("ledger_expiry_at_deadline_releases_before_event",
+                 "reject_capture_at_expiry_boundary_is_expired"),
+            ),
+        )
+        for name, source, failing_ids in cases:
+            with self.subTest(mutant=name):
+                self.assert_rejected_with(self.evaluate_candidate({"ledger.py": source}),
+                                          failing_ids)
+
+    def test_13_at_and_expires_at_validation_mutants_are_rejected(self):
+        cases = (
+            (
+                "at_order_is_not_checked",
+                MUT_AT_ORDER_UNCHECKED,
+                ("reject_at_decreases_in_seq_order",
+                 "reject_at_decreases_when_input_list_reordered",
+                 "reject_at_decreases_after_hold"),
+            ),
+            (
+                "hold_expires_at_is_not_validated",
+                MUT_EXPIRES_AT_UNVALIDATED,
+                ("reject_hold_expires_at_equals_at", "reject_hold_expires_at_float",
+                 "reject_hold_expires_at_bool"),
+            ),
+        )
+        for name, source, failing_ids in cases:
+            with self.subTest(mutant=name):
+                self.assert_rejected_with(self.evaluate_candidate({"ledger.py": source}),
+                                          failing_ids)
 
 
 if __name__ == "__main__":

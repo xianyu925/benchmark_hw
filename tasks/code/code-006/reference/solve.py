@@ -1,4 +1,4 @@
-"""Reference repair for code-006: replay a hold/capture/release/reversal state machine."""
+"""Reference repair for code-006: replay holds that can be captured, released or expire."""
 import sys
 from pathlib import Path
 
@@ -9,11 +9,15 @@ def nonempty_string(value):
     return isinstance(value, str) and value != ""
 
 
+def nonnegative_integer(value):
+    return type(value) is int and value >= 0
+
+
 def positive_integer(value):
     return type(value) is int and value > 0
 '''
 
-LEDGER = r'''from models import SUPPORTED_TYPES, nonempty_string, positive_integer
+LEDGER = r'''from models import SUPPORTED_TYPES, nonempty_string, nonnegative_integer, positive_integer
 
 
 class LedgerError(Exception):
@@ -23,7 +27,7 @@ class LedgerError(Exception):
 def _validate_event(event):
     if not isinstance(event, dict):
         raise LedgerError("each event must be a dict")
-    for key in ("event_id", "account", "seq", "type"):
+    for key in ("event_id", "account", "seq", "type", "at"):
         if key not in event:
             raise LedgerError("missing event field: " + key)
     if not nonempty_string(event["event_id"]):
@@ -32,6 +36,8 @@ def _validate_event(event):
         raise LedgerError("account must be a nonempty string")
     if not positive_integer(event["seq"]):
         raise LedgerError("seq must be a positive integer")
+    if not nonnegative_integer(event["at"]):
+        raise LedgerError("at must be a nonnegative integer")
     kind = event["type"]
     if not isinstance(kind, str) or kind not in SUPPORTED_TYPES:
         raise LedgerError("unsupported event type")
@@ -42,6 +48,10 @@ def _validate_event(event):
         field = "reverses" if kind == "reversal" else "target"
         if field not in event or not nonempty_string(event[field]):
             raise LedgerError(kind + " must name a nonempty " + field)
+    if kind == "hold" and "expires_at" in event:
+        deadline = event["expires_at"]
+        if not nonnegative_integer(deadline) or deadline <= event["at"]:
+            raise LedgerError("hold expires_at must be an integer greater than its at")
 
 
 def _referenced_hold(event, by_id, holds, kind):
@@ -77,12 +87,25 @@ def rebuild(events):
         ordered = sorted(account_events, key=lambda item: item["seq"])
         if [item["seq"] for item in ordered] != list(range(1, len(ordered) + 1)):
             raise LedgerError("account sequence must be exactly 1..n")
+        if any(ordered[index]["at"] > ordered[index + 1]["at"]
+               for index in range(len(ordered) - 1)):
+            raise LedgerError("at must be non-decreasing in seq order")
         by_id = {item["event_id"]: item for item in ordered}
         holds = {}
         reversed_ids = set()
         available = 0
         held = 0
         for event in ordered:
+            # Expiry is not an event. Before this event acts, settle every hold whose
+            # deadline has been reached at the event's logical time.
+            for frozen in holds.values():
+                deadline = frozen["expires_at"]
+                if (deadline is not None and deadline <= event["at"]
+                        and not frozen["released"] and not frozen["expired"]):
+                    available += frozen["remaining"]
+                    held -= frozen["remaining"]
+                    frozen["remaining"] = 0
+                    frozen["expired"] = True
             kind = event["type"]
             if kind == "credit":
                 available += event["amount"]
@@ -95,11 +118,18 @@ def rebuild(events):
                     raise LedgerError("hold exceeds available funds")
                 available -= event["amount"]
                 held += event["amount"]
-                holds[event["event_id"]] = {"remaining": event["amount"], "released": False}
+                holds[event["event_id"]] = {
+                    "remaining": event["amount"],
+                    "released": False,
+                    "expired": False,
+                    "expires_at": event.get("expires_at"),
+                }
             elif kind == "capture":
                 frozen = _referenced_hold(event, by_id, holds, "capture")
                 if frozen["released"]:
                     raise LedgerError("cannot capture a released hold")
+                if frozen["expired"]:
+                    raise LedgerError("cannot capture an expired hold")
                 if event["amount"] > frozen["remaining"]:
                     raise LedgerError("capture exceeds the hold's remaining amount")
                 frozen["remaining"] -= event["amount"]
@@ -108,6 +138,8 @@ def rebuild(events):
                 frozen = _referenced_hold(event, by_id, holds, "release")
                 if frozen["released"]:
                     raise LedgerError("a hold may be released only once")
+                if frozen["expired"]:
+                    raise LedgerError("an expired hold cannot be released")
                 if frozen["remaining"] <= 0:
                     raise LedgerError("a fully captured hold has nothing to release")
                 available += frozen["remaining"]

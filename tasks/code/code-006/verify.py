@@ -93,7 +93,9 @@ KINDS = ("credit", "debit", "hold", "capture", "release", "reversal")
 
 
 def _ev(event_id, account, seq, kind, **extra):
-    event = {"event_id": event_id, "account": account, "seq": seq, "type": kind}
+    """Build an event; seq*10 is a valid default logical time unless at= is given."""
+    at = extra.pop("at", seq * 10 if type(seq) is int and seq > 0 else 0)
+    event = {"event_id": event_id, "account": account, "seq": seq, "type": kind, "at": at}
     event.update(extra)
     return event
 
@@ -106,19 +108,22 @@ def _oracle(events):
     for event in events:
         if not isinstance(event, dict):
             return False, "an event is not a dict"
-        for key in ("event_id", "account", "seq", "type"):
+        for key in ("event_id", "account", "seq", "type", "at"):
             if key not in event:
                 return False, "missing event field " + key
         event_id = event["event_id"]
         account = event["account"]
         seq = event["seq"]
         kind = event["type"]
+        at = event["at"]
         if not (isinstance(event_id, str) and event_id != ""):
             return False, "event_id is not a nonempty string"
         if not (isinstance(account, str) and account != ""):
             return False, "account is not a nonempty string"
         if not (type(seq) is int and seq > 0):
             return False, "seq is not a positive integer"
+        if not (type(at) is int and at >= 0):
+            return False, "at is not a nonnegative integer"
         if not (isinstance(kind, str) and kind in KINDS):
             return False, "unsupported type"
         if kind in ("credit", "debit", "hold", "capture"):
@@ -133,6 +138,10 @@ def _oracle(events):
             reference = event.get("target")
             if not (isinstance(reference, str) and reference != ""):
                 return False, "target is not a nonempty string"
+        if kind == "hold" and "expires_at" in event:
+            deadline = event["expires_at"]
+            if not (type(deadline) is int and deadline >= 0 and deadline > at):
+                return False, "hold expires_at is not an integer after its at"
         if event_id in unique:
             if unique[event_id] != event:
                 return False, "conflicting duplicate event_id"
@@ -148,6 +157,8 @@ def _oracle(events):
         ordered = sorted(account_events, key=lambda item: item["seq"])
         if [item["seq"] for item in ordered] != list(range(1, len(ordered) + 1)):
             return False, "seq values are not exactly 1..n"
+        if any(ordered[index]["at"] > ordered[index + 1]["at"] for index in range(len(ordered) - 1)):
+            return False, "at values must be non-decreasing in seq order"
         by_id = {item["event_id"]: item for item in ordered}
         available = 0
         held = 0
@@ -155,6 +166,14 @@ def _oracle(events):
         reversed_ids = set()
         for event in ordered:
             kind = event["type"]
+            for frozen in holds.values():
+                deadline = frozen["expires_at"]
+                if (deadline is not None and deadline <= event["at"]
+                        and not frozen["released"] and not frozen["expired"]):
+                    available += frozen["remaining"]
+                    held -= frozen["remaining"]
+                    frozen["remaining"] = 0
+                    frozen["expired"] = True
             if kind == "credit":
                 available += event["amount"]
             elif kind == "debit":
@@ -166,7 +185,12 @@ def _oracle(events):
                     return False, "hold exceeds available funds"
                 available -= event["amount"]
                 held += event["amount"]
-                holds[event["event_id"]] = {"remaining": event["amount"], "released": False}
+                holds[event["event_id"]] = {
+                    "remaining": event["amount"],
+                    "released": False,
+                    "expired": False,
+                    "expires_at": event.get("expires_at"),
+                }
             elif kind in ("capture", "release"):
                 target = by_id.get(event["target"])
                 if target is None:
@@ -177,15 +201,15 @@ def _oracle(events):
                     return False, kind + " target must be an earlier event"
                 frozen = holds[target["event_id"]]
                 if kind == "capture":
-                    if frozen["released"]:
-                        return False, "cannot capture a released hold"
+                    if frozen["released"] or frozen["expired"]:
+                        return False, "cannot capture a released or expired hold"
                     if event["amount"] > frozen["remaining"]:
                         return False, "capture exceeds the hold's remaining amount"
                     frozen["remaining"] -= event["amount"]
                     held -= event["amount"]
                 else:
-                    if frozen["released"]:
-                        return False, "hold was already released"
+                    if frozen["released"] or frozen["expired"]:
+                        return False, "hold was already released or expired"
                     if frozen["remaining"] <= 0:
                         return False, "hold has nothing left to release"
                     available += frozen["remaining"]
@@ -235,7 +259,7 @@ def _valid_cases():
     dup_debit = _ev("a2", "acct", 2, "debit", amount=4)
     reordered_credit = {
         "amount": 7, "account": "acct", "memo": "x",
-        "type": "credit", "seq": 1, "event_id": "k1",
+        "type": "credit", "seq": 1, "event_id": "k1", "at": 10,
     }
     original_credit = _ev("k1", "acct", 1, "credit", amount=7, memo="x")
     cases = [
@@ -377,7 +401,7 @@ def _valid_cases():
                 copy.deepcopy(duplicate_capture),
                 {
                     "memo": "rent", "amount": 10, "type": "hold", "seq": 2,
-                    "account": "acct", "event_id": "dn2",
+                    "account": "acct", "event_id": "dn2", "at": 20,
                 },
             ],
         },
@@ -400,6 +424,146 @@ def _valid_cases():
                 _ev("et1", "acct", 1, "credit", amount=20),
             ],
         },
+        # --- v3: logical time and automatic expiry ------------------------
+        {
+            "id": "expiry_boundary_t_minus_1_capture_ok",
+            "events": [
+                _ev("eb1", "acct", 1, "credit", amount=100, at=0),
+                _ev("eb2", "acct", 2, "hold", amount=40, at=0, expires_at=10),
+                _ev("eb3", "acct", 3, "capture", amount=15, target="eb2", at=9),
+            ],
+        },
+        {
+            "id": "expiry_at_deadline_releases_before_event",
+            "events": [
+                _ev("ed1", "acct", 1, "credit", amount=100, at=0),
+                _ev("ed2", "acct", 2, "hold", amount=40, at=0, expires_at=10),
+                _ev("ed3", "acct", 3, "capture", amount=15, target="ed2", at=9),
+                _ev("ed4", "acct", 4, "debit", amount=70, at=10),
+            ],
+        },
+        {
+            "id": "expiry_after_partial_capture_releases_rest",
+            "events": [
+                _ev("ep1", "acct", 1, "credit", amount=30, at=0),
+                _ev("ep2", "acct", 2, "hold", amount=20, at=0, expires_at=10),
+                _ev("ep3", "acct", 3, "capture", amount=8, target="ep2", at=9),
+                _ev("ep4", "acct", 4, "debit", amount=22, at=10),
+            ],
+        },
+        {
+            "id": "expiry_unlocks_credit_reversal",
+            "events": [
+                _ev("eu1", "acct", 1, "credit", amount=20, at=0),
+                _ev("eu2", "acct", 2, "hold", amount=15, at=0, expires_at=10),
+                _ev("eu3", "acct", 3, "reversal", reverses="eu1", at=10),
+            ],
+        },
+        {
+            "id": "expiry_frees_funds_for_same_time_hold",
+            "events": [
+                _ev("ef1", "acct", 1, "credit", amount=20, at=0),
+                _ev("ef2", "acct", 2, "hold", amount=15, at=0, expires_at=10),
+                _ev("ef3", "acct", 3, "hold", amount=5, at=10, expires_at=30),
+            ],
+        },
+        {
+            "id": "release_before_deadline_prevents_expiry",
+            "events": [
+                _ev("er1", "acct", 1, "credit", amount=20, at=0),
+                _ev("er2", "acct", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("er3", "acct", 3, "release", target="er2", at=9),
+                _ev("er4", "acct", 4, "debit", amount=20, at=10),
+            ],
+        },
+        {
+            "id": "batch_expiry_sweeps_all_due_holds",
+            "events": [
+                _ev("ba1", "acct", 1, "credit", amount=50, at=0),
+                _ev("ba2", "acct", 2, "hold", amount=30, at=0, expires_at=10),
+                _ev("ba3", "acct", 3, "hold", amount=15, at=0, expires_at=10),
+                _ev("ba4", "acct", 4, "credit", amount=1, at=10),
+            ],
+        },
+        {
+            "id": "multi_holds_different_deadlines_interleaved",
+            "events": [
+                _ev("md1", "acct", 1, "credit", amount=100, at=0),
+                _ev("md2", "acct", 2, "hold", amount=30, at=0, expires_at=10),
+                _ev("md3", "acct", 3, "hold", amount=20, at=0, expires_at=20),
+                _ev("md4", "acct", 4, "capture", amount=10, target="md2", at=5),
+                _ev("md5", "acct", 5, "debit", amount=45, at=10),
+                _ev("md6", "acct", 6, "capture", amount=5, target="md3", at=15),
+                _ev("md7", "acct", 7, "hold", amount=10, at=20, expires_at=30),
+                _ev("md8", "acct", 8, "capture", amount=4, target="md7", at=25),
+                _ev("md9", "acct", 9, "credit", amount=1, at=30),
+            ],
+        },
+        {
+            "id": "expiry_takes_no_sequence_slot",
+            "events": [
+                _ev("es1", "acct", 1, "credit", amount=20, at=0),
+                _ev("es2", "acct", 2, "hold", amount=10, at=0, expires_at=5),
+                _ev("es3", "acct", 3, "credit", amount=1, at=5),
+            ],
+        },
+        {
+            "id": "same_time_events_expire_once",
+            "events": [
+                _ev("st1", "acct", 1, "credit", amount=30, at=0),
+                _ev("st2", "acct", 2, "hold", amount=10, at=0, expires_at=5),
+                _ev("st3", "acct", 3, "credit", amount=1, at=5),
+                _ev("st4", "acct", 4, "debit", amount=31, at=5),
+                _ev("st5", "acct", 5, "credit", amount=2, at=5),
+            ],
+        },
+        {
+            "id": "fully_captured_hold_expiry_is_noop",
+            "events": [
+                _ev("fc1", "acct", 1, "credit", amount=20, at=0),
+                _ev("fc2", "acct", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("fc3", "acct", 3, "capture", amount=10, target="fc2", at=5),
+                _ev("fc4", "acct", 4, "credit", amount=1, at=10),
+            ],
+        },
+        {
+            "id": "hold_without_expires_at_never_expires",
+            "events": [
+                _ev("hn1", "acct", 1, "credit", amount=30, at=0),
+                _ev("hn2", "acct", 2, "hold", amount=10, at=0),
+                _ev("hn3", "acct", 3, "credit", amount=5, at=1000),
+                _ev("hn4", "acct", 4, "capture", amount=6, target="hn2", at=1000),
+            ],
+        },
+        {
+            "id": "hold_created_at_deadline_not_immediately_expired",
+            "events": [
+                _ev("hc1", "acct", 1, "credit", amount=30, at=0),
+                _ev("hc2", "acct", 2, "hold", amount=10, at=0, expires_at=5),
+                _ev("hc3", "acct", 3, "hold", amount=5, at=5, expires_at=8),
+                _ev("hc4", "acct", 4, "capture", amount=5, target="hc3", at=7),
+            ],
+        },
+        {
+            "id": "non_hold_expires_at_is_ignored",
+            "events": [
+                _ev("ni1", "acct", 1, "credit", amount=20, at=0, expires_at="soon"),
+                _ev("ni2", "acct", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("ni3", "acct", 3, "capture", amount=2, target="ni2", at=5, expires_at=0),
+                _ev("ni4", "acct", 4, "credit", amount=1, at=5, expires_at=-3),
+                _ev("ni5", "acct", 5, "release", target="ni2", at=9, expires_at=None),
+                _ev("ni6", "acct", 6, "debit", amount=19, at=100, expires_at=True),
+            ],
+        },
+        {
+            "id": "cross_account_clocks_independent",
+            "events": [
+                _ev("cc1", "alpha", 1, "credit", amount=10, at=100),
+                _ev("cc2", "alpha", 2, "hold", amount=5, at=100, expires_at=150),
+                _ev("cd1", "beta", 1, "credit", amount=7, at=0),
+                _ev("cd2", "beta", 2, "debit", amount=3, at=50),
+            ],
+        },
     ])
     return cases
 
@@ -418,12 +582,12 @@ def _invalid_cases():
     add("event_not_dict_string", ["event"])
     add("event_not_dict_list", [[]])
 
-    add("missing_event_id", [{"account": "a", "seq": 1, "type": "credit", "amount": 1}])
-    add("missing_account", [{"event_id": "e", "seq": 1, "type": "credit", "amount": 1}])
-    add("missing_seq", [{"event_id": "e", "account": "a", "type": "credit", "amount": 1}])
-    add("missing_type", [{"event_id": "e", "account": "a", "seq": 1, "amount": 1}])
-    add("missing_amount", [{"event_id": "e", "account": "a", "seq": 1, "type": "credit"}])
-    add("missing_reverses", [{"event_id": "e", "account": "a", "seq": 1, "type": "reversal"}])
+    add("missing_event_id", [{"account": "a", "seq": 1, "type": "credit", "amount": 1, "at": 0}])
+    add("missing_account", [{"event_id": "e", "seq": 1, "type": "credit", "amount": 1, "at": 0}])
+    add("missing_seq", [{"event_id": "e", "account": "a", "type": "credit", "amount": 1, "at": 0}])
+    add("missing_type", [{"event_id": "e", "account": "a", "seq": 1, "amount": 1, "at": 0}])
+    add("missing_amount", [{"event_id": "e", "account": "a", "seq": 1, "type": "credit", "at": 0}])
+    add("missing_reverses", [{"event_id": "e", "account": "a", "seq": 1, "type": "reversal", "at": 0}])
 
     add("event_id_empty", [_ev("", "a", 1, "credit", amount=1)])
     add("event_id_not_string", [_ev(7, "a", 1, "credit", amount=1)])
@@ -797,7 +961,7 @@ def _invalid_cases():
         _ev("dw1", "a", 1, "credit", amount=10),
         _ev("dw2", "a", 2, "hold", amount=5),
         _ev("dw3", "a", 3, "capture", amount=1, target="dw2"),
-        {"event_id": "dw3", "account": "a", "seq": 3, "type": "capture", "amount": 1},
+        {"event_id": "dw3", "account": "a", "seq": 3, "type": "capture", "amount": 1, "at": 30},
     ])
     add("duplicate_conflict_capture_target", [
         _ev("dx1", "a", 1, "credit", amount=10),
@@ -825,6 +989,135 @@ def _invalid_cases():
         _ev("sh2", "a", 2, "hold", amount=1),
         _ev("sh3", "a", 2, "hold", amount=1),
     ])
+
+    # --- v3: logical time field validation --------------------------------
+    add("missing_at", [
+        {"event_id": "e", "account": "a", "seq": 1, "type": "credit", "amount": 1},
+    ])
+    add("at_none", [_ev("e", "a", 1, "credit", amount=1, at=None)])
+    add("at_bool_true", [_ev("e", "a", 1, "credit", amount=1, at=True)])
+    add("at_bool_false", [_ev("e", "a", 1, "credit", amount=1, at=False)])
+    add("at_negative", [_ev("e", "a", 1, "credit", amount=1, at=-1)])
+    add("at_float", [_ev("e", "a", 1, "credit", amount=1, at=1.0)])
+    add("at_string", [_ev("e", "a", 1, "credit", amount=1, at="1")])
+    add("duplicate_copy_missing_at", [
+        _ev("dm1", "a", 1, "credit", amount=5, at=10),
+        {"event_id": "dm1", "account": "a", "seq": 1, "type": "credit", "amount": 5},
+    ])
+    add("duplicate_copy_at_bool_is_invalid", [
+        _ev("dn1", "a", 1, "credit", amount=5, at=10),
+        _ev("dn1", "a", 1, "credit", amount=5, at=True),
+    ])
+    add("duplicate_conflict_at", [
+        _ev("dc1", "a", 1, "credit", amount=5, at=10),
+        _ev("dc1", "a", 1, "credit", amount=5, at=11),
+    ])
+
+    # --- v3: at must be non-decreasing in seq order, per account ----------
+    add("at_decreases_in_seq_order", [
+        _ev("ao1", "a", 1, "credit", amount=10, at=10),
+        _ev("ao2", "a", 2, "credit", amount=5, at=9),
+    ])
+    add("at_decreases_when_input_list_reordered", [
+        _ev("aq2", "a", 2, "credit", amount=5, at=9),
+        _ev("aq1", "a", 1, "credit", amount=10, at=10),
+    ])
+    add("at_decreases_after_hold", [
+        _ev("ah1", "a", 1, "credit", amount=20, at=0),
+        _ev("ah2", "a", 2, "hold", amount=5, at=5, expires_at=9),
+        _ev("ah3", "a", 3, "credit", amount=1, at=4),
+    ])
+    add("at_decreases_on_second_account", [
+        _ev("aa1", "a", 1, "credit", amount=10, at=0),
+        _ev("aa2", "a", 2, "credit", amount=10, at=10),
+        _ev("ab1", "b", 1, "credit", amount=10, at=5),
+        _ev("ab2", "b", 2, "credit", amount=10, at=4),
+    ])
+
+    # --- v3: hold expires_at field validation -----------------------------
+    add("hold_expires_at_equals_at", [
+        _ev("hx1", "a", 1, "credit", amount=20, at=0),
+        _ev("hx2", "a", 2, "hold", amount=10, at=0, expires_at=0),
+    ])
+    add("hold_expires_at_before_at", [
+        _ev("hy1", "a", 1, "credit", amount=20, at=5),
+        _ev("hy2", "a", 2, "hold", amount=10, at=5, expires_at=4),
+    ])
+    add("hold_expires_at_bool", [
+        _ev("hz1", "a", 1, "credit", amount=20, at=0),
+        _ev("hz2", "a", 2, "hold", amount=10, at=0, expires_at=True),
+    ])
+    add("hold_expires_at_float", [
+        _ev("hf1", "a", 1, "credit", amount=20, at=0),
+        _ev("hf2", "a", 2, "hold", amount=10, at=0, expires_at=10.0),
+    ])
+    add("hold_expires_at_string", [
+        _ev("hg1", "a", 1, "credit", amount=20, at=0),
+        _ev("hg2", "a", 2, "hold", amount=10, at=0, expires_at="10"),
+    ])
+    add("hold_expires_at_none", [
+        _ev("hj1", "a", 1, "credit", amount=20, at=0),
+        _ev("hj2", "a", 2, "hold", amount=10, at=0, expires_at=None),
+    ])
+    add("hold_expires_at_negative", [
+        _ev("hk1", "a", 1, "credit", amount=20, at=0),
+        _ev("hk2", "a", 2, "hold", amount=10, at=0, expires_at=-1),
+    ])
+    add("duplicate_copy_hold_bad_expires_at", [
+        _ev("hl1", "a", 1, "credit", amount=20, at=0),
+        _ev("hl2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("hl2", "a", 2, "hold", amount=10, at=0, expires_at=0),
+    ])
+
+    # --- v3: automatic expiry semantics -----------------------------------
+    add("capture_at_expiry_boundary_is_expired", [
+        _ev("xb1", "a", 1, "credit", amount=20, at=0),
+        _ev("xb2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("xb3", "a", 3, "capture", amount=1, target="xb2", at=10),
+    ])
+    add("release_at_expiry_boundary_is_expired", [
+        _ev("xc1", "a", 1, "credit", amount=20, at=0),
+        _ev("xc2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("xc3", "a", 3, "release", target="xc2", at=10),
+    ])
+    add("capture_after_expiry_later", [
+        _ev("xd1", "a", 1, "credit", amount=20, at=0),
+        _ev("xd2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("xd3", "a", 3, "capture", amount=1, target="xd2", at=11),
+    ])
+    add("release_after_expiry_later", [
+        _ev("xe1", "a", 1, "credit", amount=20, at=0),
+        _ev("xe2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("xe3", "a", 3, "release", target="xe2", at=11),
+    ])
+    add("capture_after_expiry_when_other_event_at_deadline", [
+        _ev("xf1", "a", 1, "credit", amount=20, at=0),
+        _ev("xf2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("xf3", "a", 3, "credit", amount=1, at=10),
+        _ev("xf4", "a", 4, "capture", amount=1, target="xf2", at=10),
+    ])
+    add("release_after_expiry_when_other_event_at_deadline", [
+        _ev("xg1", "a", 1, "credit", amount=20, at=0),
+        _ev("xg2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("xg3", "a", 3, "credit", amount=1, at=10),
+        _ev("xg4", "a", 4, "release", target="xg2", at=10),
+    ])
+    add("reversal_credit_still_blocked_before_deadline", [
+        _ev("xr1", "a", 1, "credit", amount=30, at=0),
+        _ev("xr2", "a", 2, "hold", amount=20, at=0, expires_at=20),
+        _ev("xr3", "a", 3, "reversal", reverses="xr1", at=10),
+    ])
+    add("debit_still_blocked_before_deadline", [
+        _ev("xs1", "a", 1, "credit", amount=30, at=0),
+        _ev("xs2", "a", 2, "hold", amount=20, at=0, expires_at=20),
+        _ev("xs3", "a", 3, "debit", amount=11, at=10),
+    ])
+    add("reversal_credit_blocked_after_expiry_when_value_spent", [
+        _ev("xt1", "a", 1, "credit", amount=30, at=0),
+        _ev("xt2", "a", 2, "debit", amount=10, at=0),
+        _ev("xt3", "a", 3, "hold", amount=10, at=0, expires_at=10),
+        _ev("xt4", "a", 4, "reversal", reverses="xt1", at=10),
+    ])
     return cases
 
 
@@ -837,11 +1130,24 @@ def _random_valid_events(rng):
         originals = []
         reversed_ids = set()
         holds = []
+        now = rng.choice([0, 0, 1, 5])
         for seq in range(1, rng.randint(1, 9) + 1):
+            now += rng.choice([0, 0, 1, 1, 2, 3, 5])
+            for hold in holds:
+                deadline = hold["expires_at"]
+                if (deadline is not None and deadline <= now
+                        and not hold["released"] and not hold["expired"]):
+                    available += hold["remaining"]
+                    held -= hold["remaining"]
+                    hold["remaining"] = 0
+                    hold["expired"] = True
             choices = ["credit"]
             if available > 0:
                 choices.extend(["debit", "hold"])
-            open_holds = [hold for hold in holds if not hold["released"] and hold["remaining"] > 0]
+            open_holds = [
+                hold for hold in holds
+                if not hold["released"] and not hold["expired"] and hold["remaining"] > 0
+            ]
             if open_holds:
                 choices.extend(["capture", "release"])
             reversable = [
@@ -855,36 +1161,48 @@ def _random_valid_events(rng):
             event_id = f"{account}-e{seq}"
             if kind == "credit":
                 amount = rng.randint(1, 12)
-                event = _ev(event_id, account, seq, "credit", amount=amount)
+                event = _ev(event_id, account, seq, "credit", amount=amount, at=now)
                 available += amount
                 originals.append((event_id, "credit", amount))
             elif kind == "debit":
                 amount = rng.randint(1, available)
-                event = _ev(event_id, account, seq, "debit", amount=amount)
+                event = _ev(event_id, account, seq, "debit", amount=amount, at=now)
                 available -= amount
                 originals.append((event_id, "debit", amount))
             elif kind == "hold":
                 amount = rng.randint(1, available)
-                event = _ev(event_id, account, seq, "hold", amount=amount)
+                deadline = now + rng.randint(1, 6) if rng.random() < 0.65 else None
+                if deadline is None:
+                    event = _ev(event_id, account, seq, "hold", amount=amount, at=now)
+                else:
+                    event = _ev(event_id, account, seq, "hold", amount=amount, at=now,
+                                expires_at=deadline)
                 available -= amount
                 held += amount
-                holds.append({"id": event_id, "remaining": amount, "released": False})
+                holds.append({
+                    "id": event_id,
+                    "remaining": amount,
+                    "released": False,
+                    "expired": False,
+                    "expires_at": deadline,
+                })
             elif kind == "capture":
                 hold = rng.choice(open_holds)
                 amount = rng.randint(1, hold["remaining"])
-                event = _ev(event_id, account, seq, "capture", amount=amount, target=hold["id"])
+                event = _ev(event_id, account, seq, "capture", amount=amount,
+                            target=hold["id"], at=now)
                 hold["remaining"] -= amount
                 held -= amount
             elif kind == "release":
                 hold = rng.choice(open_holds)
-                event = _ev(event_id, account, seq, "release", target=hold["id"])
+                event = _ev(event_id, account, seq, "release", target=hold["id"], at=now)
                 available += hold["remaining"]
                 held -= hold["remaining"]
                 hold["remaining"] = 0
                 hold["released"] = True
             else:
                 target_id, target_kind, target_amount = rng.choice(reversable)
-                event = _ev(event_id, account, seq, "reversal", reverses=target_id)
+                event = _ev(event_id, account, seq, "reversal", reverses=target_id, at=now)
                 reversed_ids.add(target_id)
                 if target_kind == "credit":
                     available -= target_amount
@@ -898,6 +1216,8 @@ def _random_valid_events(rng):
                 event["reverses"] = "not-a-reference"
             if kind == "reversal" and rng.random() < 0.2:
                 event["target"] = "not-a-reference"
+            if kind != "hold" and rng.random() < 0.15:
+                event["expires_at"] = rng.choice(["not-a-time", -1, 0, True, 2.5])
             events.append(event)
     count = rng.randint(0, min(3, len(events)))
     events.extend(copy.deepcopy(event) for event in rng.sample(events, count))
@@ -1061,6 +1381,55 @@ def _random_cases(seed=6006, valid_target=12):
         ]
         rng.shuffle(events)
         invalid.append({"id": f"random_invalid_future_reversal_{index}", "events": events})
+
+        at_first = rng.randint(1, 9)
+        at_second = rng.randint(0, at_first - 1)
+        events = [
+            _ev(p + "-at1", "rat", 1, "credit", amount=rng.randint(1, 5), at=at_first),
+            _ev(p + "-at2", "rat", 2, "credit", amount=rng.randint(1, 5), at=at_second),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_at_order_{index}", "events": events})
+
+        at_time = rng.randint(1, 5)
+        bad_deadline = rng.randint(0, at_time)
+        events = [
+            _ev(p + "-ea1", "rea", 1, "credit", amount=20, at=0),
+            _ev(p + "-ea2", "rea", 2, "hold", amount=5, at=at_time, expires_at=bad_deadline),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_expires_at_not_after_{index}", "events": events})
+
+        held_amount = rng.randint(2, 9)
+        deadline = rng.randint(1, 5)
+        late = deadline + rng.randint(0, 2)
+        events = [
+            _ev(p + "-ec1", "rec", 1, "credit", amount=held_amount, at=0),
+            _ev(p + "-ec2", "rec", 2, "hold", amount=held_amount, at=0, expires_at=deadline),
+            _ev(p + "-ec3", "rec", 3, "capture", amount=rng.randint(1, held_amount),
+                target=p + "-ec2", at=late),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_capture_at_expiry_{index}", "events": events})
+
+        events = [
+            _ev(p + "-ee1", "red", 1, "credit", amount=held_amount, at=0),
+            _ev(p + "-ee2", "red", 2, "hold", amount=held_amount, at=0, expires_at=deadline),
+            _ev(p + "-ee3", "red", 3, "release", target=p + "-ee2", at=late),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_release_at_expiry_{index}", "events": events})
+
+        c_amount = rng.randint(5, 10)
+        h_amount = rng.randint(2, c_amount - 1)
+        events = [
+            _ev(p + "-er1", "rer", 1, "credit", amount=c_amount, at=0),
+            _ev(p + "-er2", "rer", 2, "hold", amount=h_amount, at=0,
+                expires_at=c_amount + 5),
+            _ev(p + "-er3", "rer", 3, "reversal", reverses=p + "-er1", at=c_amount),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_reversal_before_expiry_{index}", "events": events})
     return valid, invalid
 
 
