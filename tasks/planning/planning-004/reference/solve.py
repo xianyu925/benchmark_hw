@@ -111,3 +111,7 @@ review = dict(plan=witness, score=list(best), feasible=feasible, optimal=optimal
 from field import solve as audit_field
 
 (root / "field_result.json").write_text(json.dumps(audit_field(read("field.json"))), encoding="utf8")
+
+from joint import solve as joint_plan
+
+(root / "joint_result.json").write_text(json.dumps(joint_plan(read("joint.json"))), encoding="utf8")

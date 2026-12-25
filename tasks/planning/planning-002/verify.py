@@ -121,7 +121,7 @@ def first_two(workspace, task_dir):
     return checks
 
 
-def evaluate(workspace, task_dir):
+def through_three(workspace, task_dir):
     checks = first_two(workspace, task_dir)
     path = workspace / "field_result.json"
     try:
@@ -163,4 +163,38 @@ def evaluate(workspace, task_dir):
                 "第 " + str(n + 1) + " 份有序抽样",
             )
         )
+    return checks
+
+
+def evaluate(workspace, task_dir):
+    checks = through_three(workspace, task_dir)
+    path = workspace / "joint_result.json"
+    try:
+        data = output_json(path) if path.is_file() and not path.is_symlink() else None
+    except RecursionError:
+        data = None
+    valid = type(data) is dict and set(data) == {"total", "by_metrics", "usage", "draws"}
+    checks.append(check("joint.schema", valid, "批次输出文件及字段"))
+    if not valid:
+        return checks
+    expected = output_json(task_dir / "reference/joint_expected.json")
+
+    def exact(a, b):
+        if type(a) != type(b):
+            return False
+        if type(b) is list:
+            return len(a) == len(b) and all(exact(x, y) for x, y in zip(a, b))
+        if type(b) is dict:
+            return set(a) == set(b) and all(exact(a[k], v) for k, v in b.items())
+        return a == b
+
+    for key in ("total", "by_metrics"):
+        checks.append(check("joint." + key, exact(data[key], expected[key]), "按批次核对 " + key))
+    for key in ("usage", "draws"):
+        for i, part in enumerate(expected[key]):
+            actual = data[key]
+            ok = type(actual) is list and len(actual) == len(expected[key]) and exact(actual[i], part)
+            checks.append(
+                check("joint." + key + "." + str(i), ok, "联合调度 " + key + " 第 " + str(i + 1) + " 项")
+            )
     return checks
