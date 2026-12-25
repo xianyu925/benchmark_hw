@@ -146,8 +146,22 @@ def _parse_registry(registry):
                         raise ValueError("feature dependency must be a string")
                     parsed_constraints.append(parse_constraint(raw))
                 features[feature_name] = tuple(parsed_constraints)
+            raw_alternatives = entry.get("alternatives", [])
+            if not isinstance(raw_alternatives, list):
+                raise ValueError("alternatives must be a list")
+            alternatives = []
+            for group in raw_alternatives:
+                if not isinstance(group, list) or not group:
+                    raise ValueError("each alternative group must be a non-empty list")
+                parsed_group = []
+                for raw in group:
+                    if not isinstance(raw, str):
+                        raise ValueError("alternative option must be a string")
+                    parsed_group.append(parse_constraint(raw))
+                alternatives.append(tuple(parsed_group))
+            alternatives = tuple(alternatives)
             parsed_entries.append(
-                (version_text, version_tuple, dependencies, conflicts, features)
+                (version_text, version_tuple, dependencies, conflicts, features, alternatives)
             )
         parsed[name] = parsed_entries
     return parsed
@@ -188,13 +202,25 @@ class _Search:
                     return False
         return True
 
-    def _closure(self, assigned):
-        """Compute the least active-feature closure for the assigned versions.
+    def _option_eligible(self, assigned, option):
+        target = assigned.get(option[0])
+        if target is None:
+            return False
+        if not satisfies(target[1], option):
+            return False
+        for feature in option[3]:
+            if feature not in target[4]:
+                return False
+        return True
 
-        Returns (required, constraints, requests, forbidden) or None when an
-        assigned version lacks a requested feature or violates a constraint.
-        Every target of an active constraint is in required; active feature
-        dependencies therefore also participate in exact reachability.
+    def _closure(self, assigned):
+        """Compute active features and satisfied OR options for assigned versions.
+
+        Returns (required, constraints, requests, forbidden, unsatisfied) or
+        None when an assigned version lacks a requested feature or violates a
+        constraint.  Every satisfied option contributes its target and feature
+        requests like an active dependency.  All satisfied options (not only
+        one per group) are counted, matching the specification.
         """
         required = set(self.root_names)
         constraints = {name: list(values) for name, values in self.root_constraints.items()}
@@ -212,6 +238,20 @@ class _Search:
                     requests.setdefault(dependency[0], set()).update(dependency[3])
             for conflict in entry[3]:
                 forbidden.setdefault(conflict[0], []).append(conflict)
+
+        satisfied_groups = set()
+        satisfied_targets = {}
+        for name in sorted(assigned):
+            entry = assigned[name]
+            for group_index, group in enumerate(entry[5]):
+                for option in group:
+                    if self._option_eligible(assigned, option):
+                        satisfied_groups.add((name, group_index))
+                        satisfied_targets.setdefault(name, []).append(option[0])
+                        required.add(option[0])
+                        constraints.setdefault(option[0], []).append(option)
+                        if option[3]:
+                            requests.setdefault(option[0], set()).update(option[3])
 
         processed = {name: set() for name in assigned}
         queue = []
@@ -258,108 +298,80 @@ class _Search:
                 for constraint in values:
                     if not satisfies(entry[1], constraint):
                         return None
-        return required, constraints, requests, forbidden
+        unsatisfied = []
+        for name in sorted(assigned):
+            entry = assigned[name]
+            for group_index in range(len(entry[5])):
+                if (name, group_index) not in satisfied_groups:
+                    unsatisfied.append((name, group_index))
+        return (required, constraints, requests, forbidden, unsatisfied,
+                processed, satisfied_targets)
 
-    def _feasible(self, prefix):
-        """Return True iff prefix (dict name -> version string or None) extends."""
-        fixed_missing = {name for name, value in prefix.items() if value is None}
-        fixed_present = {name: value for name, value in prefix.items() if value is not None}
-        parsed = self.parsed
-        failed = set()
-
-        def search(assigned):
-            state = tuple(sorted((name, entry[0]) for name, entry in assigned.items()))
-            if state in failed:
-                return False
-            closure = self._closure(assigned)
-            if closure is None:
-                failed.add(state)
-                return False
-            required, constraints, requests, forbidden = closure
-            pending = [name for name in required if name not in assigned]
-            if any(name in fixed_missing for name in pending):
-                failed.add(state)
-                return False
-            if not pending:
-                if all(name in assigned for name in fixed_present):
-                    return True
-                failed.add(state)
-                return False
-
-            # Minimum-remaining-values choice keeps the backtracking small.
-            best_name = None
-            best_candidates = None
-            for name in pending:
-                wanted = requests.get(name, set())
-                candidates = []
-                for entry in parsed.get(name, ()):
-                    if name in fixed_present and entry[0] != fixed_present[name]:
-                        continue
-                    if not all(
-                            satisfies(entry[1], constraint)
-                            for constraint in constraints.get(name, ())):
-                        continue
-                    if any(
-                            satisfies(entry[1], conflict)
-                            for conflict in forbidden.get(name, ())):
-                        continue
-                    if any(feature not in entry[4] for feature in wanted):
-                        continue
-                    if not self._conflicts_ok(name, entry, assigned):
-                        continue
-                    candidates.append(entry)
-                if not candidates:
-                    failed.add(state)
-                    return False
-                if best_candidates is None or len(candidates) < len(best_candidates):
-                    best_name, best_candidates = name, candidates
-
-            for entry in best_candidates:
-                feasible = True
-                for dependency in entry[2]:
-                    target = dependency[0]
-                    if target == best_name:
-                        if not satisfies(entry[1], dependency):
-                            feasible = False
-                            break
-                    elif target in assigned:
-                        if not satisfies(assigned[target][1], dependency):
-                            feasible = False
-                            break
-                if not feasible:
-                    continue
-                next_assigned = dict(assigned)
-                next_assigned[best_name] = entry
-                if search(next_assigned):
-                    return True
-            failed.add(state)
+    def _valid(self, assignment):
+        """Validate a complete lexicographic candidate (None means unselected)."""
+        assigned = {name: entry for name, entry in assignment.items() if entry is not None}
+        closure = self._closure(assigned)
+        if closure is None:
             return False
-
-        return search({})
+        (required, constraints, requests, forbidden, unsatisfied,
+         processed, satisfied_targets) = closure
+        if unsatisfied:
+            return False
+        if not required <= set(assigned):
+            return False
+        for name, entry in assigned.items():
+            if not self._conflicts_ok(name, entry, assigned):
+                return False
+        reachable = set()
+        stack = list(self.root_names)
+        while stack:
+            name = stack.pop()
+            if name in reachable:
+                continue
+            if name not in assigned:
+                return False
+            reachable.add(name)
+            entry = assigned[name]
+            for dependency in entry[2]:
+                if dependency[0] not in reachable:
+                    stack.append(dependency[0])
+            for feature in processed[name]:
+                for dependency in entry[4][feature]:
+                    if dependency[0] not in reachable:
+                        stack.append(dependency[0])
+            for target in satisfied_targets.get(name, ()):
+                if target not in reachable:
+                    stack.append(target)
+        return reachable == set(assigned)
 
     def solve(self):
         if not self.roots:
             return {}
         if any(name not in self.parsed for name in self.root_names):
             return None
-        fixed = {}
-        for name in self.names:
+        names = self.names
+        assignment = {}
+
+        def search(index):
+            if index == len(names):
+                return self._valid(assignment)
+            name = names[index]
             entries = sorted(self.parsed[name], key=lambda entry: entry[1], reverse=True)
-            chosen = False
             for entry in entries:
-                prefix = dict(fixed)
-                prefix[name] = entry[0]
-                if self._feasible(prefix):
-                    fixed[name] = entry[0]
-                    chosen = True
-                    break
-            if not chosen:
-                prefix = dict(fixed)
-                prefix[name] = None
-                if not self._feasible(prefix):
-                    return None
-                fixed[name] = None
-        return {name: value for name, value in fixed.items() if value is not None}
+                assignment[name] = entry
+                if search(index + 1):
+                    return True
+            assignment[name] = None
+            if search(index + 1):
+                return True
+            return False
+
+        if search(0):
+            return {
+                name: entry[0] for name, entry in assignment.items()
+                if entry is not None
+            }
+        return None
 
 
 def resolve(registry, requirements):

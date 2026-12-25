@@ -1,13 +1,14 @@
-"""Regression tests for code-005 (v3): isolated temporary repository copies.
+"""Regression tests for code-005 (v4): isolated temporary repository copies.
 
 The task asks for the unique canonical lexicographic optimum under negative
-conflict constraints and version features whose dependency lists activate
-recursively when requested.  These tests verify that the reference and a
-genuinely different exhaustive implementation pass, while old-style feasible
-but non-optimal solvers, greedy/backtracking-broken solvers, conflict-ignoring
-solvers, feature-ignoring / feature-union / nested-feature near misses, invalid
-feature validators and corrupted candidates are rejected.  All runs are
-prepared under a temporary copy of the repository.
+conflict constraints, version features whose dependency lists activate
+recursively when requested, and alternatives (AND of OR groups) whose satisfied
+options all act like dependency edges.  These tests verify that the reference
+and a genuinely different exhaustive implementation pass, while old-style
+feasible but non-optimal solvers, greedy/backtracking-broken solvers,
+conflict-ignoring solvers, feature/alternative near misses, invalid validators
+and corrupted candidates are rejected.  All runs are prepared under a temporary
+copy of the repository.
 """
 import contextlib
 import copy
@@ -29,9 +30,10 @@ TASK_ID = "code-005"
 
 # A deliberately different correct implementation: exhaustive enumeration of
 # the finite assignment space, computing each assignment's deterministic
-# least active-feature closure, then choosing the maximum normalized vector.
-# It is not a copy of the reference's greedy-prefix + forward-feasibility
-# solver.  The module-level flags are mutated by tests to build broken variants.
+# least active-feature closure and all satisfied OR options, then choosing the
+# maximum normalized vector.  It is not a copy of the reference's descending
+# lexicographic DFS.  The module-level flags are mutated by tests to build
+# broken variants.
 ALT_SOLVER = r'''RETURN_BEST = True
 IGNORE_CONFLICTS = False
 CROSS_PACKAGE_CONFLICTS = True
@@ -43,6 +45,12 @@ FEATURE_UNION = True
 FEATURE_TRANSITIVE = True
 CHECK_FEATURE_DECLARED = True
 VALIDATE_FEATURES = True
+HANDLE_ALTERNATIVES = True
+VALIDATE_ALTERNATIVES = True
+OR_ALL_GROUPS = True
+OR_ALL_OPTIONS = True
+OR_REQUIRE_FEATURES = True
+OR_AS_AND = False
 
 import itertools
 import re
@@ -173,7 +181,25 @@ def _read_registry(registry, root_names):
                             raise ValueError("feature dependency must be a string")
                         parsed_constraints.append(_constraint(raw))
                     features[feature_name] = tuple(parsed_constraints)
-            parsed.append((text, value, tuple(dependencies), tuple(conflicts), features))
+            raw_alternatives = entry.get("alternatives", [])
+            alternatives = ()
+            if VALIDATE_ALTERNATIVES:
+                if not isinstance(raw_alternatives, list):
+                    raise ValueError("alternatives must be a list")
+                groups = []
+                for group in raw_alternatives:
+                    if not isinstance(group, list) or not group:
+                        raise ValueError("alternative group must be a non-empty list")
+                    parsed_group = []
+                    for raw in group:
+                        if not isinstance(raw, str):
+                            raise ValueError("alternative option must be a string")
+                        parsed_group.append(_constraint(raw))
+                    groups.append(tuple(parsed_group))
+                alternatives = tuple(groups)
+            parsed.append(
+                (text, value, tuple(dependencies), tuple(conflicts), features, alternatives)
+            )
         packages[name] = parsed
     return packages
 
@@ -228,13 +254,11 @@ def _valid(packages, roots, chosen):
                     stack.append(constraint[0])
         return reachable == set(chosen)
 
-    required = set()
     constraints = []
     requests = {}
     request_seen = set()
 
     def add_constraint(constraint, collect_features=True):
-        required.add(constraint[0])
         constraints.append(constraint)
         if not collect_features:
             return
@@ -250,6 +274,39 @@ def _valid(packages, roots, chosen):
     for name, entry in chosen.items():
         for constraint in entry[2]:
             add_constraint(constraint)
+
+    alternatives_active = HANDLE_ALTERNATIVES and VALIDATE_ALTERNATIVES
+    satisfied_groups = set()
+    satisfied_targets = {}
+    if alternatives_active and OR_AS_AND:
+        for name, entry in chosen.items():
+            for group in entry[5]:
+                for option in group:
+                    add_constraint(option)
+                    satisfied_targets.setdefault(name, []).append(option[0])
+    elif alternatives_active:
+        for name, entry in chosen.items():
+            seen_group_options = set()
+            for group_index, group in enumerate(entry[5]):
+                if not OR_ALL_GROUPS and group_index != 0:
+                    continue
+                for option in group:
+                    target_name = option[0]
+                    target = chosen.get(target_name)
+                    if target is None:
+                        continue
+                    if not _matches(target[1], option):
+                        continue
+                    if OR_REQUIRE_FEATURES and any(
+                            feature not in target[4] for feature in option[3]):
+                        continue
+                    satisfied_groups.add((name, group_index))
+                    if not OR_ALL_OPTIONS and (name, group_index) in seen_group_options:
+                        continue
+                    seen_group_options.add((name, group_index))
+                    satisfied_targets.setdefault(name, []).append(target_name)
+                    if OR_REQUIRE_FEATURES:
+                        add_constraint(option)
 
     processed = {name: set() for name in chosen}
     changed = True
@@ -280,6 +337,13 @@ def _valid(packages, roots, chosen):
         for name in chosen:
             if requests.get(name, set()) - processed[name]:
                 return False
+    if alternatives_active and not OR_AS_AND:
+        for name, entry in chosen.items():
+            for group_index in range(len(entry[5])):
+                if not OR_ALL_GROUPS and group_index != 0:
+                    continue
+                if (name, group_index) not in satisfied_groups:
+                    return False
     reachable = set()
     stack = [constraint[0] for constraint in roots]
     while stack:
@@ -297,6 +361,9 @@ def _valid(packages, roots, chosen):
             for constraint in entry[4][feature]:
                 if constraint[0] not in reachable:
                     stack.append(constraint[0])
+        for target_name in satisfied_targets.get(current, ()):
+            if target_name not in reachable:
+                stack.append(target_name)
     return reachable == set(chosen)
 
 
@@ -558,7 +625,34 @@ class Code005Tests(unittest.TestCase):
                 result = self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
                 self.assertTrue(any(not item["passed"] for item in result["checks"]), result)
 
-    def test_09_wrong_and_missing_outputs_are_normal_failures(self):
+    def test_09_alternatives_near_misses_are_rejected(self):
+        variants = {
+            "ignores_alternatives": ALT_SOLVER.replace(
+                "HANDLE_ALTERNATIVES = True", "HANDLE_ALTERNATIVES = False"
+            ),
+            "skips_alternatives_validation": ALT_SOLVER.replace(
+                "VALIDATE_ALTERNATIVES = True", "VALIDATE_ALTERNATIVES = False"
+            ),
+            "only_first_or_group": ALT_SOLVER.replace(
+                "OR_ALL_GROUPS = True", "OR_ALL_GROUPS = False"
+            ),
+            "only_first_satisfied_option": ALT_SOLVER.replace(
+                "OR_ALL_OPTIONS = True", "OR_ALL_OPTIONS = False"
+            ),
+            "ignores_option_feature_requests": ALT_SOLVER.replace(
+                "OR_REQUIRE_FEATURES = True", "OR_REQUIRE_FEATURES = False"
+            ),
+            "treats_or_as_and": ALT_SOLVER.replace(
+                "OR_AS_AND = False", "OR_AS_AND = True"
+            ),
+        }
+        for name, source in variants.items():
+            self.assertNotEqual(source, ALT_SOLVER, name)
+            with self.subTest(candidate=name):
+                result = self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
+                self.assertTrue(any(not item["passed"] for item in result["checks"]), result)
+
+    def test_10_wrong_and_missing_outputs_are_normal_failures(self):
         for name, source in (
             ("returns_none", STUB_NONE),
             ("returns_empty", STUB_EMPTY),
@@ -570,7 +664,7 @@ class Code005Tests(unittest.TestCase):
             with self.subTest(candidate=name):
                 self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
 
-    def test_10_broken_candidates_do_not_crash_checker(self):
+    def test_11_broken_candidates_do_not_crash_checker(self):
         with self.subTest(candidate="syntax_error"):
             self.assert_rejected(self.evaluate_candidate({"resolver.py": SYNTAX_ERROR}))
         with self.subTest(candidate="import_error"):
@@ -580,7 +674,7 @@ class Code005Tests(unittest.TestCase):
         with self.subTest(candidate="timeout"):
             self.assert_rejected(self.evaluate_candidate({"resolver.py": HANG}))
 
-    def test_11_protected_sample_data_is_checked_against_trusted_input(self):
+    def test_12_protected_sample_data_is_checked_against_trusted_input(self):
         run = self.reference_run()
         with (run / "workspace" / "data" / "registry.json").open("a", encoding="utf-8") as stream:
             stream.write("\n")
@@ -594,9 +688,10 @@ class Code005Tests(unittest.TestCase):
         self.assertTrue(any(item["kind"] == "goal" and item["passed"]
                             for item in result["checks"]))
 
-    def test_12_verifier_explicit_expectations_match_independent_oracle(self):
+    def test_13_verifier_explicit_expectations_match_independent_oracle(self):
         verify = self.verify_module()
         featured_valid = 0
+        alternative_valid = 0
         for case in verify._explicit_valid_cases():
             with self.subTest(case=case["id"]):
                 oracle = verify._optimum(case["registry"], case["requirements"])
@@ -610,14 +705,21 @@ class Code005Tests(unittest.TestCase):
                     for entry in entries
                 ):
                     featured_valid += 1
+                if any(
+                    "alternatives" in entry
+                    for entries in case["registry"].values()
+                    for entry in entries
+                ):
+                    alternative_valid += 1
         self.assertGreaterEqual(featured_valid, 8)
+        self.assertGreaterEqual(alternative_valid, 8)
         for case in verify._explicit_unsat_cases():
             with self.subTest(case=case["id"]):
                 self.assertIsNone(
                     verify._optimum(case["registry"], case["requirements"])
                 )
 
-    def test_13_random_small_registries_with_features_agree_with_oracle(self):
+    def test_14_random_small_registries_with_features_and_alternatives_agree(self):
         verify = self.verify_module()
         resolver = self.load_reference_resolver()
         rng = random.Random(20261225)
@@ -626,11 +728,12 @@ class Code005Tests(unittest.TestCase):
         feature_pool = ["f", "g", "h"]
         sat = unsat = 0
         feature_cases = 0
+        alternative_cases = 0
 
         def make_constraint(target_pool, allow_features=True):
             target = rng.choice(target_pool)
             text = target
-            if allow_features and rng.random() < 0.30:
+            if allow_features and rng.random() < 0.25:
                 chosen_features = rng.sample(feature_pool, rng.randint(1, 2))
                 text += "[" + ",".join(chosen_features) + "]"
             operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
@@ -638,7 +741,7 @@ class Code005Tests(unittest.TestCase):
                 text += operator + rng.choice(pool)
             return text
 
-        for index in range(250):
+        for index in range(500):
             registry = {}
             for name in rng.sample(names, len(names)):
                 versions = rng.sample(pool, rng.randint(1, 3))
@@ -658,6 +761,14 @@ class Code005Tests(unittest.TestCase):
                             ]
                             for feature in feature_names
                         }
+                    if rng.random() < 0.4:
+                        item["alternatives"] = [
+                            [
+                                make_constraint(names + ["ghost"])
+                                for _ in range(rng.randint(1, 2))
+                            ]
+                            for _ in range(rng.randint(1, 2))
+                        ]
                     if rng.random() < 0.35:
                         conflicts = []
                         seen = set()
@@ -678,14 +789,18 @@ class Code005Tests(unittest.TestCase):
                 for entries in registry.values()
                 for entry in entries
             ) or any(
-                "[" in text for text in requirements
-            ) or any(
                 "[" in text
                 for entries in registry.values()
                 for entry in entries
                 for text in entry.get("dependencies", [])
-            ):
+            ) or any("[" in text for text in requirements):
                 feature_cases += 1
+            if any(
+                "alternatives" in entry
+                for entries in registry.values()
+                for entry in entries
+            ):
+                alternative_cases += 1
             expected = verify._optimum(registry, requirements)
             before_registry = copy.deepcopy(registry)
             before_requirements = copy.deepcopy(requirements)
@@ -705,7 +820,8 @@ class Code005Tests(unittest.TestCase):
         self.assertGreater(sat, 0)
         self.assertGreater(unsat, 0)
         self.assertGreaterEqual(feature_cases, 100)
-        self.assertEqual(sat + unsat, 250)
+        self.assertGreaterEqual(alternative_cases, 150)
+        self.assertEqual(sat + unsat, 500)
 
 
 if __name__ == "__main__":

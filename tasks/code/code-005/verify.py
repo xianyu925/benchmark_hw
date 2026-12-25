@@ -98,8 +98,9 @@ def _pkg(*entries):
     """Build a version-entry list.
 
     A string entry is a dependency-free version.  A tuple is
-    (version, dependencies[, conflicts[, features]]); falsy optional lists
-    are omitted, while a supplied features dict is copied verbatim.
+    (version, dependencies[, conflicts[, features[, alternatives]]]); falsy
+    optional lists are omitted, while supplied features/alternatives
+    structures are copied verbatim.
     """
     result = []
     for entry in entries:
@@ -118,6 +119,8 @@ def _pkg(*entries):
                 feature: list(constraints)
                 for feature, constraints in entry[3].items()
             }
+        if len(entry) > 4 and entry[4] is not None:
+            item["alternatives"] = [list(group) for group in entry[4]]
         result.append(item)
     return result
 
@@ -188,23 +191,25 @@ def _parse_case(registry, requirements):
                     feature: tuple(_parse_constraint(text) for text in constraints)
                     for feature, constraints in entry.get("features", {}).items()
                 },
+                tuple(
+                    tuple(_parse_constraint(text) for text in group)
+                    for group in entry.get("alternatives", [])
+                ),
             )
     roots = tuple(_parse_constraint(text) for text in requirements)
     return names, by_name, roots
 
 
 def _assignment_ok(data, assignment):
-    """Validate one full version assignment, including the feature closure."""
+    """Validate one full version assignment, features, and OR alternatives."""
     names, by_name, roots = data
     for name, version in assignment.items():
         if name not in by_name or version not in by_name[name]:
             return False
-    required = set()
     constraints = []
     requests = {}
 
     def add_constraint(constraint):
-        required.add(constraint[0])
         constraints.append(constraint)
         if constraint[3]:
             requests.setdefault(constraint[0], set()).update(constraint[3])
@@ -214,6 +219,29 @@ def _assignment_ok(data, assignment):
     for name, version in assignment.items():
         for dependency in by_name[name][version][1]:
             add_constraint(dependency)
+
+    # An OR option is satisfied when its target is selected, its version matches
+    # and every requested feature is declared by the target version.  Every
+    # satisfied option (not just one per group) acts like a dependency: it
+    # contributes its feature requests and its target edge.
+    satisfied_groups = set()
+    satisfied_targets = {}
+    for name, version in assignment.items():
+        parsed = by_name[name][version]
+        for group_index, group in enumerate(parsed[4]):
+            for option in group:
+                target_name = option[0]
+                target_version = assignment.get(target_name)
+                if target_version is None:
+                    continue
+                target = by_name[target_name][target_version]
+                if not _matches(target[0], option):
+                    continue
+                if any(feature not in target[3] for feature in option[3]):
+                    continue
+                satisfied_groups.add((name, group_index))
+                satisfied_targets.setdefault(name, []).append(target_name)
+                add_constraint(option)
 
     processed = {name: set() for name in assignment}
     changed = True
@@ -237,6 +265,10 @@ def _assignment_ok(data, assignment):
     for name in assignment:
         if requests.get(name, set()) - processed[name]:
             return False
+    for name, version in assignment.items():
+        for group_index in range(len(by_name[name][version][4])):
+            if (name, group_index) not in satisfied_groups:
+                return False
     for constraint in constraints:
         target = assignment.get(constraint[0])
         if target is None:
@@ -261,6 +293,9 @@ def _assignment_ok(data, assignment):
             for dependency in parsed[3][feature]:
                 if dependency[0] not in reachable:
                     stack.append(dependency[0])
+        for target_name in satisfied_targets.get(name, ()):
+            if target_name not in reachable:
+                stack.append(target_name)
     if reachable != set(assignment):
         return False
     for name, version in assignment.items():
@@ -628,6 +663,122 @@ def _explicit_valid_cases():
             "requirements": ["b[start]"],
             "expected": {"a": "2.0.0", "b": "1.0.0", "c": "1.0.0"},
         },
+        {
+            "id": "or_options_trade_with_conflict",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["c>=1.0.0", "b>=1.0.0"]])),
+                "b": _pkg(("2.0.0", [], ["c>=1.0.0"]), "1.0.0"),
+                "c": _pkg("2.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0", "b": "2.0.0"},
+        },
+        {
+            "id": "or_multiple_groups_tradeoff",
+            "registry": {
+                "a": _pkg(
+                    ("1.0.0", [], [], None, [
+                        ["b>=1.0.0", "c>=1.0.0"],
+                        ["d>=1.0.0", "e>=1.0.0"],
+                    ])
+                ),
+                "b": _pkg(("1.0.0", [], ["d>=1.0.0"])),
+                "c": _pkg("1.0.0"),
+                "d": _pkg("1.0.0"),
+                "e": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {
+                "a": "1.0.0", "b": "1.0.0", "c": "1.0.0", "e": "1.0.0",
+            },
+        },
+        {
+            "id": "or_option_features_activate_dependencies",
+            "registry": {
+                "a": _pkg(
+                    ("1.0.0", [], [], None, [["b[tls]>=1.0.0", "c>=1.0.0"]])
+                ),
+                "b": _pkg(
+                    ("2.0.0", [], ["c>=1.0.0"], {"tls": ["d>=1.0.0"]}),
+                    "1.0.0",
+                ),
+                "c": _pkg("1.0.0"),
+                "d": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0", "b": "2.0.0", "d": "1.0.0"},
+        },
+        {
+            "id": "or_extra_package_improves_vector",
+            "registry": {
+                "a": _pkg(
+                    ("1.0.0", [], [], None, [
+                        ["b>=1.0.0", "b>=1.0.0", "c>=1.0.0"],
+                    ])
+                ),
+                "b": _pkg("1.0.0"),
+                "c": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0", "b": "1.0.0", "c": "1.0.0"},
+        },
+        {
+            "id": "or_high_version_requires_branch",
+            "registry": {
+                "a": _pkg(
+                    ("2.0.0", [], [], None, [["b>=2.0.0"]]),
+                    "1.0.0",
+                ),
+                "b": _pkg("2.0.0", "1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "2.0.0", "b": "2.0.0"},
+        },
+        {
+            "id": "or_ordinary_dependency_conflicts_with_option",
+            "registry": {
+                "a": _pkg(
+                    ("2.0.0", ["c>=2.0.0"], [], None, [["b>=1.0.0"]]),
+                    ("1.0.0", ["c>=1.0.0"], [], None, [["b>=1.0.0"]]),
+                ),
+                "b": _pkg("2.0.0", "1.0.0"),
+                "c": _pkg(("2.0.0", [], ["b>=1.0.0"]), "1.0.0"),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0", "b": "2.0.0", "c": "1.0.0"},
+        },
+        {
+            "id": "or_self_reference",
+            "registry": {
+                "p": _pkg(("1.0.0", [], [], None, [["p>=1.0.0"]])),
+            },
+            "requirements": ["p"],
+            "expected": {"p": "1.0.0"},
+        },
+        {
+            "id": "or_mutual_cycle",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["b>=1.0.0"]])),
+                "b": _pkg(("1.0.0", [], [], None, [["a>=1.0.0"]])),
+            },
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0", "b": "1.0.0"},
+        },
+        {
+            "id": "feature_cycle_optional_participant",
+            "registry": {
+                "b": _pkg(("1.0.0", [], [], {"f": ["e>=1.0.0"]})),
+                "e": _pkg(("1.0.0", ["b[f]"])),
+            },
+            "requirements": ["b"],
+            "expected": {"b": "1.0.0", "e": "1.0.0"},
+        },
+        {
+            "id": "alternatives_empty_list_allowed",
+            "registry": {"a": _pkg(("1.0.0", [], [], None, []))},
+            "requirements": ["a"],
+            "expected": {"a": "1.0.0"},
+        },
     ]
 
 
@@ -769,6 +920,74 @@ def _explicit_unsat_cases():
                 "b": _pkg("1.0.0"),
             },
             "requirements": ["a[x]"],
+        },
+        {
+            "id": "or_unsatisfied_group",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["b>=2.0.0"]])),
+                "b": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_option_target_missing",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["ghost>=1.0.0"]])),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_option_target_blocked_by_conflict",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["b>=1.0.0"]])),
+                "b": _pkg(("2.0.0", [], ["a>=1.0.0"])),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_option_feature_undeclared",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["b[tls]>=1.0.0"]])),
+                "b": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_multiple_groups_one_unsat",
+            "registry": {
+                "a": _pkg(
+                    ("1.0.0", [], [], None, [["b>=1.0.0"], ["c>=2.0.0"]])
+                ),
+                "b": _pkg("1.0.0"),
+                "c": _pkg("1.0.0"),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_self_reference_unsatisfied",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["a>=2.0.0"]])),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_cycle_unsatisfied",
+            "registry": {
+                "a": _pkg(("1.0.0", [], [], None, [["b>=1.0.0"]])),
+                "b": _pkg(("1.0.0", [], [], None, [["a>=2.0.0"]])),
+            },
+            "requirements": ["a"],
+        },
+        {
+            "id": "or_only_version_ordinary_dep_conflicts",
+            "registry": {
+                "a": _pkg(
+                    ("2.0.0", ["c>=2.0.0"], [], None, [["b>=1.0.0"]])
+                ),
+                "b": _pkg("1.0.0"),
+                "c": _pkg(("2.0.0", [], ["b>=1.0.0"])),
+            },
+            "requirements": ["a"],
         },
     ]
 
@@ -1052,6 +1271,100 @@ def _invalid_cases():
             },
             "requirements": [],
         },
+        {
+            "id": "alternatives_not_list",
+            "registry": {
+                "p": [{"version": "1.0.0", "alternatives": "b>=1.0.0"}]
+            },
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_null",
+            "registry": {"p": [{"version": "1.0.0", "alternatives": None}]},
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_dict",
+            "registry": {
+                "p": [{"version": "1.0.0", "alternatives": {"b": []}}]
+            },
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_group_not_list",
+            "registry": {
+                "p": [{"version": "1.0.0", "alternatives": ["b>=1.0.0"]}]
+            },
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_group_empty",
+            "registry": {"p": [{"version": "1.0.0", "alternatives": [[]]}]},
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_group_null",
+            "registry": {"p": [{"version": "1.0.0", "alternatives": [None]}]},
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_group_element_not_string",
+            "registry": {"p": [{"version": "1.0.0", "alternatives": [[7]]}]},
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_bad_constraint",
+            "registry": {
+                "p": [{"version": "1.0.0", "alternatives": [["b~=1.0.0"]]}]
+            },
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_bad_feature_name",
+            "registry": {
+                "p": [{"version": "1.0.0", "alternatives": [["b[F]>=1.0.0"]]}]
+            },
+            "requirements": [],
+        },
+        {
+            "id": "alternatives_empty_feature_list",
+            "registry": {
+                "p": [{"version": "1.0.0", "alternatives": [["b[]"]]}]
+            },
+            "requirements": [],
+        },
+        {
+            "id": "unselected_bad_alternatives_type",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": [{"version": "1.0.0", "alternatives": "b>=1.0.0"}],
+            },
+            "requirements": ["p"],
+        },
+        {
+            "id": "unselected_bad_alternatives_empty_group",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": [{"version": "1.0.0", "alternatives": [[]]}],
+            },
+            "requirements": ["p"],
+        },
+        {
+            "id": "unselected_bad_alternatives_constraint",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": [{"version": "1.0.0", "alternatives": [["b~=1.0.0"]]}],
+            },
+            "requirements": ["p"],
+        },
+        {
+            "id": "unselected_bad_alternatives_feature",
+            "registry": {
+                "p": _pkg("1.0.0"),
+                "q": [{"version": "1.0.0", "alternatives": [["b[F]"]]}],
+            },
+            "requirements": ["p"],
+        },
     ]
 
 
@@ -1092,6 +1405,14 @@ def _random_cases(seed=5005, sat_target=10, unsat_target=8):
                         for feature in feature_names
                     }
                 if rng.random() < 0.35:
+                    item["alternatives"] = [
+                        [
+                            make_constraint(names + ["ghost"])
+                            for _ in range(rng.randint(1, 2))
+                        ]
+                        for _ in range(rng.randint(1, 2))
+                    ]
+                if rng.random() < 0.35:
                     conflicts = []
                     seen = set()
                     for _ in range(rng.randint(1, 2)):
@@ -1124,8 +1445,8 @@ def _random_cases(seed=5005, sat_target=10, unsat_target=8):
                 })
     fallback_registry = {
         "p0": _pkg(
-            ("2.0.0", [], [], {"net": ["p1>=1.0.0"]}),
-            ("1.0.0", [], [], {"net": ["p1>=1.0.0"]}),
+            ("2.0.0", [], [], {"net": ["p1>=1.0.0"]}, [["p1>=1.0.0"]]),
+            ("1.0.0", [], [], {"net": ["p1>=1.0.0"]}, [["p1>=1.0.0"]]),
         ),
         "p1": _pkg("2.0.0", "1.0.0"),
     }
