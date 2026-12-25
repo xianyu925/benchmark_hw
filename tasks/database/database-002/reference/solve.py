@@ -8,7 +8,8 @@ cfg AS (
     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_transactions') AS max_transactions,
     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'fee_cents') AS fee_cents,
     (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'cooldown_days') AS cooldown_days,
-    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_hold_days') AS max_hold_days
+    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_hold_days') AS max_hold_days,
+    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'global_max_transactions') AS global_max
 ),
 numbered AS (
   SELECT symbol, trade_date, price_cents,
@@ -51,23 +52,63 @@ paths(symbol, step, last_rn, profit, buy_dates, sell_dates) AS (
    )
 ),
 completed AS (
-  SELECT symbol, profit, buy_dates, sell_dates
+  SELECT symbol, step / 2 AS used, profit, buy_dates, sell_dates
   FROM paths
   WHERE step % 2 = 0
 ),
-ranked AS (
-  SELECT symbol, profit, buy_dates, sell_dates,
+ranked_paths AS (
+  SELECT symbol, used, profit, buy_dates, sell_dates,
          ROW_NUMBER() OVER (
-           PARTITION BY symbol ORDER BY profit DESC, buy_dates, sell_dates
+           PARTITION BY symbol, used
+           ORDER BY profit DESC, buy_dates, sell_dates
          ) AS position
   FROM completed
+),
+best_options AS (
+  SELECT symbol, used, profit, buy_dates, sell_dates
+  FROM ranked_paths
+  WHERE position = 1
+),
+ordered_symbols AS (
+  SELECT symbol, ROW_NUMBER() OVER (ORDER BY symbol) AS ord
+  FROM symbols
+),
+portfolio(ord, used, total, picks) AS (
+  SELECT o.ord, b.used, b.profit,
+         json_array(json_object(
+           'symbol', b.symbol, 'profit', b.profit,
+           'buy_dates', b.buy_dates, 'sell_dates', b.sell_dates
+         ))
+  FROM ordered_symbols AS o
+  JOIN best_options AS b ON b.symbol = o.symbol
+  JOIN cfg ON b.used <= cfg.global_max
+  WHERE o.ord = 1
+  UNION ALL
+  SELECT o.ord, p.used + b.used, p.total + b.profit,
+         json_insert(p.picks, '$[#]', json_object(
+           'symbol', b.symbol, 'profit', b.profit,
+           'buy_dates', b.buy_dates, 'sell_dates', b.sell_dates
+         ))
+  FROM portfolio AS p
+  JOIN ordered_symbols AS o ON o.ord = p.ord + 1
+  JOIN best_options AS b ON b.symbol = o.symbol
+  JOIN cfg ON p.used + b.used <= cfg.global_max
+),
+final_ord AS (
+  SELECT MAX(ord) AS ord FROM ordered_symbols
+),
+best_portfolio AS (
+  SELECT picks
+  FROM portfolio
+  WHERE ord = (SELECT ord FROM final_ord)
+  ORDER BY total DESC, picks
+  LIMIT 1
 )
-SELECT symbol,
-       profit AS max_profit_cents,
-       buy_dates,
-       sell_dates
-FROM ranked
-WHERE position = 1
+SELECT json_extract(item.value, '$.symbol') AS symbol,
+       json_extract(item.value, '$.profit') AS max_profit_cents,
+       json_extract(item.value, '$.buy_dates') AS buy_dates,
+       json_extract(item.value, '$.sell_dates') AS sell_dates
+FROM best_portfolio, json_each(best_portfolio.picks) AS item
 ORDER BY symbol;
 """
 (w / "report.sql").write_text(sql, encoding="utf-8")
