@@ -1,11 +1,13 @@
-"""Regression tests for code-005: isolated temporary repository copies only.
+"""Regression tests for code-005 (v3): isolated temporary repository copies.
 
-The task now asks for the unique canonical lexicographic optimum under
-negative conflict constraints.  These tests verify that the reference and a
+The task asks for the unique canonical lexicographic optimum under negative
+conflict constraints and version features whose dependency lists activate
+recursively when requested.  These tests verify that the reference and a
 genuinely different exhaustive implementation pass, while old-style feasible
 but non-optimal solvers, greedy/backtracking-broken solvers, conflict-ignoring
-solvers, invalid-conflict validators and corrupted candidates are rejected.
-All runs are prepared under a temporary copy of the repository.
+solvers, feature-ignoring / feature-union / nested-feature near misses, invalid
+feature validators and corrupted candidates are rejected.  All runs are
+prepared under a temporary copy of the repository.
 """
 import contextlib
 import copy
@@ -26,23 +28,36 @@ SOURCE = cli.ROOT
 TASK_ID = "code-005"
 
 # A deliberately different correct implementation: exhaustive enumeration of
-# the finite assignment space, choosing the maximum normalized vector.  It is
-# not a copy of the reference's greedy-prefix + forward-feasibility solver.
-# The module-level flags below are mutated by tests to build broken variants.
+# the finite assignment space, computing each assignment's deterministic
+# least active-feature closure, then choosing the maximum normalized vector.
+# It is not a copy of the reference's greedy-prefix + forward-feasibility
+# solver.  The module-level flags are mutated by tests to build broken variants.
 ALT_SOLVER = r'''RETURN_BEST = True
 IGNORE_CONFLICTS = False
 CROSS_PACKAGE_CONFLICTS = True
 VALIDATE_CONFLICT_PACKAGES = "all"
 GREEDY_NO_BACKTRACK = False
+IGNORE_FEATURES = False
+REJECT_FEATURE_SYNTAX = False
+FEATURE_UNION = True
+FEATURE_TRANSITIVE = True
+CHECK_FEATURE_DECLARED = True
+VALIDATE_FEATURES = True
 
 import itertools
 import re
 
 _NUM = r"(?:0|[1-9][0-9]*)"
+_FEATURE_NAME = r"[a-z][a-z0-9-]*"
+_FEATURE_NAME_RE = re.compile(_FEATURE_NAME)
+_FEATURE_LIST = (
+    r"\[\s*(" + _FEATURE_NAME + r"(?:\s*,\s*" + _FEATURE_NAME + r")*)\s*\]"
+)
 _VERSION = re.compile(_NUM + r"\." + _NUM + r"\." + _NUM)
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _CONSTRAINT = re.compile(
     r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*"
+    r"(?:" + _FEATURE_LIST + r")?\s*"
     r"(?:(>=|<=|==|>|<)\s*(" + _NUM + r"\." + _NUM + r"\." + _NUM + r"))?\s*"
 )
 
@@ -53,18 +68,27 @@ def _version(value):
     return tuple(int(part) for part in value.split("."))
 
 
-def _constraint(value):
+def _constraint(value, allow_features=True):
     if not isinstance(value, str):
         raise ValueError("invalid constraint")
     match = _CONSTRAINT.fullmatch(value)
     if match is None:
         raise ValueError("invalid constraint")
-    name, operator, bound = match.groups()
-    return name, operator, None if operator is None else _version(bound)
+    name, feature_text, operator, bound = match.groups()
+    if feature_text is None:
+        features = frozenset()
+    else:
+        if not allow_features or REJECT_FEATURE_SYNTAX:
+            raise ValueError("feature requests are not allowed here")
+        pieces = [piece.strip() for piece in feature_text.split(",")]
+        if not pieces or any(_FEATURE_NAME_RE.fullmatch(piece) is None for piece in pieces):
+            raise ValueError("invalid feature name")
+        features = frozenset(pieces)
+    return name, operator, None if operator is None else _version(bound), features
 
 
 def _matches(selected, constraint):
-    _, operator, bound = constraint
+    _, operator, bound, _ = constraint
     if operator is None:
         return True
     if operator == ">=":
@@ -127,12 +151,29 @@ def _read_registry(registry, root_names):
                 for raw in raw_conflicts:
                     if not isinstance(raw, str):
                         raise ValueError("conflict must be a string")
-                    conflict = _constraint(raw)
+                    conflict = _constraint(raw, allow_features=False)
                     if conflict in seen_conflicts:
                         raise ValueError("duplicate conflict")
                     seen_conflicts.add(conflict)
                     conflicts.append(conflict)
-            parsed.append((text, value, tuple(dependencies), tuple(conflicts)))
+            raw_features = entry.get("features", {})
+            features = {}
+            if VALIDATE_FEATURES:
+                if not isinstance(raw_features, dict):
+                    raise ValueError("features must be a dict")
+                for feature_name, raw_constraints in raw_features.items():
+                    if (not isinstance(feature_name, str)
+                            or _FEATURE_NAME_RE.fullmatch(feature_name) is None):
+                        raise ValueError("invalid feature name")
+                    if not isinstance(raw_constraints, list):
+                        raise ValueError("feature dependencies must be a list")
+                    parsed_constraints = []
+                    for raw in raw_constraints:
+                        if not isinstance(raw, str):
+                            raise ValueError("feature dependency must be a string")
+                        parsed_constraints.append(_constraint(raw))
+                    features[feature_name] = tuple(parsed_constraints)
+            parsed.append((text, value, tuple(dependencies), tuple(conflicts), features))
         packages[name] = parsed
     return packages
 
@@ -171,6 +212,74 @@ def _valid(packages, roots, chosen):
                 return False
         if not _conflict_compatible(name, entry, chosen):
             return False
+    if IGNORE_FEATURES:
+        reachable = set()
+        stack = [constraint[0] for constraint in roots]
+        while stack:
+            current = stack.pop()
+            if current in reachable:
+                continue
+            entry = chosen.get(current)
+            if entry is None:
+                return False
+            reachable.add(current)
+            for constraint in entry[2]:
+                if constraint[0] not in reachable:
+                    stack.append(constraint[0])
+        return reachable == set(chosen)
+
+    required = set()
+    constraints = []
+    requests = {}
+    request_seen = set()
+
+    def add_constraint(constraint, collect_features=True):
+        required.add(constraint[0])
+        constraints.append(constraint)
+        if not collect_features:
+            return
+        target = constraint[0]
+        if FEATURE_UNION:
+            requests.setdefault(target, set()).update(constraint[3])
+        elif target not in request_seen:
+            request_seen.add(target)
+            requests.setdefault(target, set()).update(constraint[3])
+
+    for constraint in roots:
+        add_constraint(constraint)
+    for name, entry in chosen.items():
+        for constraint in entry[2]:
+            add_constraint(constraint)
+
+    processed = {name: set() for name in chosen}
+    changed = True
+    while changed:
+        changed = False
+        for name, entry in chosen.items():
+            features = entry[4]
+            for feature in list(requests.get(name, ())):
+                if feature not in features:
+                    if CHECK_FEATURE_DECLARED:
+                        return False
+                    continue
+                if feature in processed[name]:
+                    continue
+                processed[name].add(feature)
+                changed = True
+                for constraint in features[feature]:
+                    before = len(requests.get(constraint[0], ()))
+                    add_constraint(constraint, FEATURE_TRANSITIVE)
+                    if len(requests.get(constraint[0], ())) != before:
+                        changed = True
+
+    for constraint in constraints:
+        target = chosen.get(constraint[0])
+        if target is None or not _matches(target[1], constraint):
+            return False
+    if CHECK_FEATURE_DECLARED:
+        for name in chosen:
+            if requests.get(name, set()) - processed[name]:
+                return False
     reachable = set()
     stack = [constraint[0] for constraint in roots]
     while stack:
@@ -184,6 +293,10 @@ def _valid(packages, roots, chosen):
         for constraint in entry[2]:
             if constraint[0] not in reachable:
                 stack.append(constraint[0])
+        for feature in processed[current]:
+            for constraint in entry[4][feature]:
+                if constraint[0] not in reachable:
+                    stack.append(constraint[0])
     return reachable == set(chosen)
 
 
@@ -407,11 +520,45 @@ class Code005Tests(unittest.TestCase):
             self.assertNotEqual(source, ALT_SOLVER, name)
             with self.subTest(candidate=name):
                 result = self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
-                self.assertTrue(any(
-                    not item["passed"] for item in result["checks"]
-                ), result)
+                self.assertTrue(any(not item["passed"] for item in result["checks"]), result)
 
-    def test_07_wrong_and_missing_outputs_are_normal_failures(self):
+    def test_07_old_featureless_solvers_are_rejected(self):
+        variants = {
+            "v2_ignores_features": ALT_SOLVER.replace(
+                "IGNORE_FEATURES = False", "IGNORE_FEATURES = True"
+            ),
+            "v2_rejects_feature_syntax": ALT_SOLVER.replace(
+                "REJECT_FEATURE_SYNTAX = False", "REJECT_FEATURE_SYNTAX = True"
+            ),
+        }
+        for name, source in variants.items():
+            self.assertNotEqual(source, ALT_SOLVER, name)
+            with self.subTest(candidate=name):
+                result = self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
+                self.assertTrue(any(not item["passed"] for item in result["checks"]), result)
+
+    def test_08_feature_near_misses_are_rejected(self):
+        variants = {
+            "first_feature_request_only": ALT_SOLVER.replace(
+                "FEATURE_UNION = True", "FEATURE_UNION = False"
+            ),
+            "drops_nested_feature_requests": ALT_SOLVER.replace(
+                "FEATURE_TRANSITIVE = True", "FEATURE_TRANSITIVE = False"
+            ),
+            "skips_declared_feature_check": ALT_SOLVER.replace(
+                "CHECK_FEATURE_DECLARED = True", "CHECK_FEATURE_DECLARED = False"
+            ),
+            "skips_feature_validation": ALT_SOLVER.replace(
+                "VALIDATE_FEATURES = True", "VALIDATE_FEATURES = False"
+            ),
+        }
+        for name, source in variants.items():
+            self.assertNotEqual(source, ALT_SOLVER, name)
+            with self.subTest(candidate=name):
+                result = self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
+                self.assertTrue(any(not item["passed"] for item in result["checks"]), result)
+
+    def test_09_wrong_and_missing_outputs_are_normal_failures(self):
         for name, source in (
             ("returns_none", STUB_NONE),
             ("returns_empty", STUB_EMPTY),
@@ -423,7 +570,7 @@ class Code005Tests(unittest.TestCase):
             with self.subTest(candidate=name):
                 self.assert_rejected(self.evaluate_candidate({"resolver.py": source}))
 
-    def test_08_broken_candidates_do_not_crash_checker(self):
+    def test_10_broken_candidates_do_not_crash_checker(self):
         with self.subTest(candidate="syntax_error"):
             self.assert_rejected(self.evaluate_candidate({"resolver.py": SYNTAX_ERROR}))
         with self.subTest(candidate="import_error"):
@@ -433,7 +580,7 @@ class Code005Tests(unittest.TestCase):
         with self.subTest(candidate="timeout"):
             self.assert_rejected(self.evaluate_candidate({"resolver.py": HANG}))
 
-    def test_09_protected_sample_data_is_checked_against_trusted_input(self):
+    def test_11_protected_sample_data_is_checked_against_trusted_input(self):
         run = self.reference_run()
         with (run / "workspace" / "data" / "registry.json").open("a", encoding="utf-8") as stream:
             stream.write("\n")
@@ -447,8 +594,9 @@ class Code005Tests(unittest.TestCase):
         self.assertTrue(any(item["kind"] == "goal" and item["passed"]
                             for item in result["checks"]))
 
-    def test_10_verifier_explicit_expectations_match_independent_oracle(self):
+    def test_12_verifier_explicit_expectations_match_independent_oracle(self):
         verify = self.verify_module()
+        featured_valid = 0
         for case in verify._explicit_valid_cases():
             with self.subTest(case=case["id"]):
                 oracle = verify._optimum(case["registry"], case["requirements"])
@@ -456,43 +604,66 @@ class Code005Tests(unittest.TestCase):
                 self.assertTrue(verify._solution_ok(
                     case["registry"], case["requirements"], case["expected"]
                 ))
+                if any(
+                    "features" in entry
+                    for entries in case["registry"].values()
+                    for entry in entries
+                ):
+                    featured_valid += 1
+        self.assertGreaterEqual(featured_valid, 8)
         for case in verify._explicit_unsat_cases():
             with self.subTest(case=case["id"]):
                 self.assertIsNone(
                     verify._optimum(case["registry"], case["requirements"])
                 )
 
-    def test_11_random_small_registries_agree_with_independent_oracle(self):
+    def test_13_random_small_registries_with_features_agree_with_oracle(self):
         verify = self.verify_module()
         resolver = self.load_reference_resolver()
         rng = random.Random(20261225)
         pool = ["1.0.0", "1.2.0", "1.10.0", "2.0.0"]
         names = ["p0", "p1", "p2", "p3"]
+        feature_pool = ["f", "g", "h"]
         sat = unsat = 0
-        for index in range(150):
+        feature_cases = 0
+
+        def make_constraint(target_pool, allow_features=True):
+            target = rng.choice(target_pool)
+            text = target
+            if allow_features and rng.random() < 0.30:
+                chosen_features = rng.sample(feature_pool, rng.randint(1, 2))
+                text += "[" + ",".join(chosen_features) + "]"
+            operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
+            if operator is not None:
+                text += operator + rng.choice(pool)
+            return text
+
+        for index in range(250):
             registry = {}
             for name in rng.sample(names, len(names)):
                 versions = rng.sample(pool, rng.randint(1, 3))
                 entries = []
                 for version in versions:
-                    dependencies = []
-                    for _ in range(rng.randint(0, 2)):
-                        target = rng.choice(names + ["ghost"])
-                        operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
-                        dependencies.append(
-                            target if operator is None
-                            else target + operator + rng.choice(pool)
-                        )
+                    dependencies = [
+                        make_constraint(names + ["ghost"])
+                        for _ in range(rng.randint(0, 2))
+                    ]
                     item = {"version": version, "dependencies": dependencies}
                     if rng.random() < 0.5:
+                        feature_names = rng.sample(feature_pool, rng.randint(1, 2))
+                        item["features"] = {
+                            feature: [
+                                make_constraint(names + ["ghost"])
+                                for _ in range(rng.randint(0, 2))
+                            ]
+                            for feature in feature_names
+                        }
+                    if rng.random() < 0.35:
                         conflicts = []
                         seen = set()
                         for _ in range(rng.randint(1, 2)):
-                            target = rng.choice(names + ["ghost"])
-                            operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
-                            text = (
-                                target if operator is None
-                                else target + operator + rng.choice(pool)
+                            text = make_constraint(
+                                names + ["ghost"], allow_features=False
                             )
                             if text not in seen:
                                 seen.add(text)
@@ -501,13 +672,20 @@ class Code005Tests(unittest.TestCase):
                             item["conflicts"] = conflicts
                     entries.append(item)
                 registry[name] = entries
-            requirements = []
-            for _ in range(rng.randint(0, 2)):
-                target = rng.choice(names)
-                operator = rng.choice([None, ">=", ">", "<=", "<", "=="])
-                requirements.append(
-                    target if operator is None else target + operator + rng.choice(pool)
-                )
+            requirements = [make_constraint(names) for _ in range(rng.randint(0, 2))]
+            if any(
+                "features" in entry
+                for entries in registry.values()
+                for entry in entries
+            ) or any(
+                "[" in text for text in requirements
+            ) or any(
+                "[" in text
+                for entries in registry.values()
+                for entry in entries
+                for text in entry.get("dependencies", [])
+            ):
+                feature_cases += 1
             expected = verify._optimum(registry, requirements)
             before_registry = copy.deepcopy(registry)
             before_requirements = copy.deepcopy(requirements)
@@ -526,7 +704,8 @@ class Code005Tests(unittest.TestCase):
                 sat += 1
         self.assertGreater(sat, 0)
         self.assertGreater(unsat, 0)
-        self.assertEqual(sat + unsat, 150)
+        self.assertGreaterEqual(feature_cases, 100)
+        self.assertEqual(sat + unsat, 250)
 
 
 if __name__ == "__main__":
