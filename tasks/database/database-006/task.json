@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "database-006",
   "category": "database",
-  "title": "SQLite 原子批量入账、持久幂等与并发串行",
+  "title": "SQLite 多账户转账、资金冻结扣款与并发结算",
   "owner": "B",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -11,6 +11,7 @@
     "state_preservation",
     "constraint_following",
     "cross_file_reasoning",
+    "transactional_reasoning",
     "execution_verification"
   ]
 }

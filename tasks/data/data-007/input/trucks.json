@@ -1,0 +1,214 @@
+[
+  {
+    "truck_id": "T01",
+    "allowed_zones": [
+      "chilled",
+      "frozen"
+    ],
+    "volume_liters": 120,
+    "weight_kg": 130,
+    "max_orders": 6,
+    "fixed_cost_cents": 17000
+  },
+  {
+    "truck_id": "T02",
+    "allowed_zones": [
+      "hazmat"
+    ],
+    "volume_liters": 100,
+    "weight_kg": 110,
+    "max_orders": 7,
+    "fixed_cost_cents": 11000
+  },
+  {
+    "truck_id": "T03",
+    "allowed_zones": [
+      "chilled"
+    ],
+    "volume_liters": 140,
+    "weight_kg": 110,
+    "max_orders": 3,
+    "fixed_cost_cents": 13000
+  },
+  {
+    "truck_id": "T04",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 120,
+    "weight_kg": 70,
+    "max_orders": 3,
+    "fixed_cost_cents": 22000
+  },
+  {
+    "truck_id": "T05",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 80,
+    "weight_kg": 110,
+    "max_orders": 5,
+    "fixed_cost_cents": 25000
+  },
+  {
+    "truck_id": "T06",
+    "allowed_zones": [
+      "ambient",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 100,
+    "weight_kg": 110,
+    "max_orders": 4,
+    "fixed_cost_cents": 9000
+  },
+  {
+    "truck_id": "T07",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "hazmat"
+    ],
+    "volume_liters": 180,
+    "weight_kg": 130,
+    "max_orders": 5,
+    "fixed_cost_cents": 9000
+  },
+  {
+    "truck_id": "T08",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 120,
+    "weight_kg": 70,
+    "max_orders": 7,
+    "fixed_cost_cents": 15000
+  },
+  {
+    "truck_id": "T09",
+    "allowed_zones": [
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 100,
+    "weight_kg": 110,
+    "max_orders": 3,
+    "fixed_cost_cents": 25000
+  },
+  {
+    "truck_id": "T10",
+    "allowed_zones": [
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 120,
+    "weight_kg": 110,
+    "max_orders": 5,
+    "fixed_cost_cents": 13000
+  },
+  {
+    "truck_id": "T11",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 100,
+    "weight_kg": 90,
+    "max_orders": 7,
+    "fixed_cost_cents": 22000
+  },
+  {
+    "truck_id": "T12",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "hazmat"
+    ],
+    "volume_liters": 100,
+    "weight_kg": 90,
+    "max_orders": 7,
+    "fixed_cost_cents": 11000
+  },
+  {
+    "truck_id": "T13",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 140,
+    "weight_kg": 90,
+    "max_orders": 7,
+    "fixed_cost_cents": 11000
+  },
+  {
+    "truck_id": "T14",
+    "allowed_zones": [
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 120,
+    "weight_kg": 130,
+    "max_orders": 6,
+    "fixed_cost_cents": 17000
+  },
+  {
+    "truck_id": "T15",
+    "allowed_zones": [
+      "chilled",
+      "hazmat"
+    ],
+    "volume_liters": 180,
+    "weight_kg": 110,
+    "max_orders": 4,
+    "fixed_cost_cents": 17000
+  },
+  {
+    "truck_id": "T16",
+    "allowed_zones": [
+      "ambient",
+      "chilled"
+    ],
+    "volume_liters": 180,
+    "weight_kg": 50,
+    "max_orders": 3,
+    "fixed_cost_cents": 11000
+  },
+  {
+    "truck_id": "T17",
+    "allowed_zones": [
+      "hazmat"
+    ],
+    "volume_liters": 140,
+    "weight_kg": 70,
+    "max_orders": 5,
+    "fixed_cost_cents": 17000
+  },
+  {
+    "truck_id": "T18",
+    "allowed_zones": [
+      "ambient",
+      "chilled",
+      "frozen",
+      "hazmat"
+    ],
+    "volume_liters": 180,
+    "weight_kg": 130,
+    "max_orders": 7,
+    "fixed_cost_cents": 19000
+  }
+]

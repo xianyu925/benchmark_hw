@@ -1,0 +1,214 @@
+[
+  {
+    "server_id": "S01",
+    "allowed_zones": [
+      "internal",
+      "confidential"
+    ],
+    "cpu_units": 120,
+    "memory_units": 130,
+    "max_workloads": 6,
+    "monthly_cost_cents": 17000
+  },
+  {
+    "server_id": "S02",
+    "allowed_zones": [
+      "restricted"
+    ],
+    "cpu_units": 100,
+    "memory_units": 110,
+    "max_workloads": 7,
+    "monthly_cost_cents": 11000
+  },
+  {
+    "server_id": "S03",
+    "allowed_zones": [
+      "internal"
+    ],
+    "cpu_units": 140,
+    "memory_units": 110,
+    "max_workloads": 3,
+    "monthly_cost_cents": 13000
+  },
+  {
+    "server_id": "S04",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 120,
+    "memory_units": 70,
+    "max_workloads": 3,
+    "monthly_cost_cents": 22000
+  },
+  {
+    "server_id": "S05",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 80,
+    "memory_units": 110,
+    "max_workloads": 5,
+    "monthly_cost_cents": 25000
+  },
+  {
+    "server_id": "S06",
+    "allowed_zones": [
+      "public",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 100,
+    "memory_units": 110,
+    "max_workloads": 4,
+    "monthly_cost_cents": 9000
+  },
+  {
+    "server_id": "S07",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "restricted"
+    ],
+    "cpu_units": 180,
+    "memory_units": 130,
+    "max_workloads": 5,
+    "monthly_cost_cents": 9000
+  },
+  {
+    "server_id": "S08",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 120,
+    "memory_units": 70,
+    "max_workloads": 7,
+    "monthly_cost_cents": 15000
+  },
+  {
+    "server_id": "S09",
+    "allowed_zones": [
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 100,
+    "memory_units": 110,
+    "max_workloads": 3,
+    "monthly_cost_cents": 25000
+  },
+  {
+    "server_id": "S10",
+    "allowed_zones": [
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 120,
+    "memory_units": 110,
+    "max_workloads": 5,
+    "monthly_cost_cents": 13000
+  },
+  {
+    "server_id": "S11",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 100,
+    "memory_units": 90,
+    "max_workloads": 7,
+    "monthly_cost_cents": 22000
+  },
+  {
+    "server_id": "S12",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "restricted"
+    ],
+    "cpu_units": 100,
+    "memory_units": 90,
+    "max_workloads": 7,
+    "monthly_cost_cents": 11000
+  },
+  {
+    "server_id": "S13",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 140,
+    "memory_units": 90,
+    "max_workloads": 7,
+    "monthly_cost_cents": 11000
+  },
+  {
+    "server_id": "S14",
+    "allowed_zones": [
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 120,
+    "memory_units": 130,
+    "max_workloads": 6,
+    "monthly_cost_cents": 17000
+  },
+  {
+    "server_id": "S15",
+    "allowed_zones": [
+      "internal",
+      "restricted"
+    ],
+    "cpu_units": 180,
+    "memory_units": 110,
+    "max_workloads": 4,
+    "monthly_cost_cents": 17000
+  },
+  {
+    "server_id": "S16",
+    "allowed_zones": [
+      "public",
+      "internal"
+    ],
+    "cpu_units": 180,
+    "memory_units": 50,
+    "max_workloads": 3,
+    "monthly_cost_cents": 11000
+  },
+  {
+    "server_id": "S17",
+    "allowed_zones": [
+      "restricted"
+    ],
+    "cpu_units": 140,
+    "memory_units": 70,
+    "max_workloads": 5,
+    "monthly_cost_cents": 17000
+  },
+  {
+    "server_id": "S18",
+    "allowed_zones": [
+      "public",
+      "internal",
+      "confidential",
+      "restricted"
+    ],
+    "cpu_units": 170,
+    "memory_units": 120,
+    "max_workloads": 6,
+    "monthly_cost_cents": 17500
+  }
+]

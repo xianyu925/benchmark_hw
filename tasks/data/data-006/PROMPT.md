@@ -1,39 +1,31 @@
-# 订阅合同变更、撤销与按日收入确认
+# 多租户云资源整合与反亲和最小成本
 
-你是订阅业务收入会计。工作目录中的 `contracts.json`、`amendments.csv`、`settings.json` 是只读输入。请根据合同和修订记录，计算报告期内每个有效合同的按日确认收入。
+你是云平台的容量优化工程师。工作目录中的 `workloads.json`、`servers.json`、`conflicts.json` 是只读输入，不得修改。请给出把所有工作负载分配到物理服务器上的**月度总成本全局最小**的可行方案。
 
 ## 输入
 
-- `contracts.json`：合同数组，每项含 `contract_id`、`customer_id`、`start_date`、`end_date`（不含当天的结束日期）、`monthly_fee_cents`（整数分/月）、`status`（`active` 或 `void`）。`contract_id` 唯一。日期均为 `YYYY-MM-DD`。
-- `amendments.csv`：列 `amendment_id,contract_id,submitted_at,effective_date,action,new_monthly_fee_cents`。同一 `amendment_id` 可有多条修订，`submitted_at`（带 `Z` 或时区偏移的 ISO 时间，无并列）最新者才是最终修订。`action` 为 `change` 或 `cancel`。
-- `settings.json`：`period_start`、`period_end`，均含首不含尾，定义报告期 `[period_start, period_end)`。
+- `workloads.json`：数组，每项有 `workload_id`（唯一字符串）、`security_zone`（`public`、`internal`、`confidential`、`restricted` 之一）、`cpu_units`、`memory_units`（正整数）。
+- `servers.json`：数组，每项有 `server_id`（唯一字符串）、`allowed_zones`（该服务器允许承载的安全分区数组，可含多个）、`cpu_units`、`memory_units`、`max_workloads`、`monthly_cost_cents`（整数分）。
+- `conflicts.json`：数组，每项是 `[workload_id_a, workload_id_b]`，表示这两个工作负载**反亲和**：不能部署在同一台服务器上（关系是对称的；同一对可以正反各出现一次，仍视为同一约束；冲突的负载安全分区可能相同或不同）。所有 ID 均合法。
 
-## 修订校验
+## 部署约束
 
-只检查每个 `amendment_id` 的最终修订，并按以下优先级只报一种异常：
+1. 每个工作负载必须恰好部署在一台服务器上，不能拆分、遗漏或重复。
+2. 每台服务器至多使用一次。若使用一台服务器，必须从它的 `allowed_zones` 中选择恰好一个安全分区；该服务器上所有负载的 `security_zone` 都必须等于这个分区。一台服务器不能混放不同分区的负载。
+3. 对每台已使用的服务器：所载负载的 `cpu_units` 之和 ≤ 该服务器 CPU；`memory_units` 之和 ≤ 内存；负载数量 ≤ `max_workloads`。
+4. 任一对 `conflicts.json` 中的反亲和负载不能出现在同一台已使用服务器上。
+5. 未使用服务器不产生成本。总成本是全部已使用服务器 `monthly_cost_cents` 之和，目标是最小化总成本。
 
-1. `contract_id` 不存在或对应 `void` 合同：`unknown_contract`。
-2. `action` 不是 `change`/`cancel`，或 `action=change` 时 `new_monthly_fee_cents` 不是非负整数（不接受布尔值、小数、负数）：`invalid_amendment`。
-3. `effective_date` 不在该合同的 `[start_date, end_date)` 内：`outside_contract`。
-
-无效修订不生效，进入 `anomalies.json`。`cancel` 行不读取新费用，可以为空。
-
-## 计费规则
-
-1. `void` 合同不参与计费也不出现在收入明细中。
-2. 对有效合同，最早的有效 `cancel` 生效日决定合同提前终止：生效日当天及之后不再有收入天数，即合同实际结束日取原 `end_date` 与最早取消生效日中的较早者。有效 `change` 从 `effective_date` 当天起生效；若同一合同多个有效 `change` 落在同一生效日，取 `submitted_at` 最晚者；不同生效日则各按当时生效的费用。
-3. 已取消合同的生效日当天及之后的 `change` 不生效，也**不**报异常。报告期内合同的有效计费日为：从 `max(period_start, 合同 start_date)` 到 `min(period_end, 合同 end_date, 最早取消生效日)` 的每个自然日，仍为含首不含尾。
-4. 某天的月度费用取该日当时生效的 `monthly_fee_cents`（无变更则原合同费用）。当天确认金额 = `当天月度费用 / 该日所在日历月的总天数`，以**分**为单位用十进制精确累加。对每个合同，先累加报告期内全部计费日的精确值，最后用 ROUND_HALF_UP 取整到分，得到整数 `amount_cents`。
-5. 报告期内没有任何计费日的合同不进入 `contracts` 数组。
+这是组合优化问题，必须给出**全局最优成本**对应的可行方案。只找到可行方案、贪心或近似解不够；若有多个并列最优方案，任意一个均可接受。
 
 ## 交付物
 
-在工作目录根下生成两个 UTF-8 JSON 文件：
+在工作目录根下生成 `placement.json`，UTF-8 JSON 对象，严格含：
 
-1. `revenue.json`：对象，严格含：
-   - `period_start`、`period_end`：与设置相同
-   - `contracts`：数组，顺序不限；每项严格含 `contract_id`、`customer_id`（字符串）、`active_days`（正整数）、`amount_cents`（非负整数）
-   - `total_cents`：整数，等于各合同 `amount_cents` 之和
-2. `anomalies.json`：对象数组，顺序不限；每项严格含被拒绝最终修订的 `amendment_id`（字符串）与 `reason`（上述三种原因之一）。
+- `total_cost_cents`：整数，必须等于全局最小月度成本；
+- `assignments`：数组，只列已使用的服务器，顺序不限。每项严格含：
+  - `server_id`：字符串，不能重复；
+  - `zone`：该服务器本次采用的安全分区（必须在其 `allowed_zones` 中）；
+  - `workload_ids`：分配给该服务器的负载 ID 数组（非空，顺序不限，同一负载不能出现在其他位置）。
 
-不要修改输入或输出额外报告。
+不要输出额外报告或修改输入。验收器会核对全部约束、反亲和、覆盖唯一性、成本与全局最优值。

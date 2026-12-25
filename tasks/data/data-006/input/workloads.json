@@ -1,0 +1,290 @@
+[
+  {
+    "workload_id": "W01",
+    "security_zone": "confidential",
+    "cpu_units": 20,
+    "memory_units": 11
+  },
+  {
+    "workload_id": "W02",
+    "security_zone": "confidential",
+    "cpu_units": 57,
+    "memory_units": 11
+  },
+  {
+    "workload_id": "W03",
+    "security_zone": "confidential",
+    "cpu_units": 50,
+    "memory_units": 37
+  },
+  {
+    "workload_id": "W04",
+    "security_zone": "confidential",
+    "cpu_units": 55,
+    "memory_units": 15
+  },
+  {
+    "workload_id": "W05",
+    "security_zone": "confidential",
+    "cpu_units": 20,
+    "memory_units": 18
+  },
+  {
+    "workload_id": "W06",
+    "security_zone": "confidential",
+    "cpu_units": 52,
+    "memory_units": 28
+  },
+  {
+    "workload_id": "W07",
+    "security_zone": "confidential",
+    "cpu_units": 29,
+    "memory_units": 44
+  },
+  {
+    "workload_id": "W08",
+    "security_zone": "confidential",
+    "cpu_units": 53,
+    "memory_units": 19
+  },
+  {
+    "workload_id": "W09",
+    "security_zone": "confidential",
+    "cpu_units": 54,
+    "memory_units": 34
+  },
+  {
+    "workload_id": "W10",
+    "security_zone": "confidential",
+    "cpu_units": 44,
+    "memory_units": 45
+  },
+  {
+    "workload_id": "W11",
+    "security_zone": "confidential",
+    "cpu_units": 24,
+    "memory_units": 16
+  },
+  {
+    "workload_id": "W12",
+    "security_zone": "internal",
+    "cpu_units": 46,
+    "memory_units": 21
+  },
+  {
+    "workload_id": "W13",
+    "security_zone": "internal",
+    "cpu_units": 49,
+    "memory_units": 24
+  },
+  {
+    "workload_id": "W14",
+    "security_zone": "internal",
+    "cpu_units": 23,
+    "memory_units": 26
+  },
+  {
+    "workload_id": "W15",
+    "security_zone": "internal",
+    "cpu_units": 21,
+    "memory_units": 48
+  },
+  {
+    "workload_id": "W16",
+    "security_zone": "internal",
+    "cpu_units": 41,
+    "memory_units": 23
+  },
+  {
+    "workload_id": "W17",
+    "security_zone": "internal",
+    "cpu_units": 26,
+    "memory_units": 26
+  },
+  {
+    "workload_id": "W18",
+    "security_zone": "internal",
+    "cpu_units": 55,
+    "memory_units": 12
+  },
+  {
+    "workload_id": "W19",
+    "security_zone": "internal",
+    "cpu_units": 47,
+    "memory_units": 36
+  },
+  {
+    "workload_id": "W20",
+    "security_zone": "internal",
+    "cpu_units": 64,
+    "memory_units": 49
+  },
+  {
+    "workload_id": "W21",
+    "security_zone": "internal",
+    "cpu_units": 68,
+    "memory_units": 32
+  },
+  {
+    "workload_id": "W22",
+    "security_zone": "internal",
+    "cpu_units": 40,
+    "memory_units": 12
+  },
+  {
+    "workload_id": "W23",
+    "security_zone": "public",
+    "cpu_units": 60,
+    "memory_units": 35
+  },
+  {
+    "workload_id": "W24",
+    "security_zone": "public",
+    "cpu_units": 46,
+    "memory_units": 30
+  },
+  {
+    "workload_id": "W25",
+    "security_zone": "public",
+    "cpu_units": 24,
+    "memory_units": 10
+  },
+  {
+    "workload_id": "W26",
+    "security_zone": "public",
+    "cpu_units": 65,
+    "memory_units": 37
+  },
+  {
+    "workload_id": "W27",
+    "security_zone": "public",
+    "cpu_units": 49,
+    "memory_units": 26
+  },
+  {
+    "workload_id": "W28",
+    "security_zone": "public",
+    "cpu_units": 32,
+    "memory_units": 42
+  },
+  {
+    "workload_id": "W29",
+    "security_zone": "public",
+    "cpu_units": 26,
+    "memory_units": 42
+  },
+  {
+    "workload_id": "W30",
+    "security_zone": "public",
+    "cpu_units": 24,
+    "memory_units": 14
+  },
+  {
+    "workload_id": "W31",
+    "security_zone": "public",
+    "cpu_units": 41,
+    "memory_units": 37
+  },
+  {
+    "workload_id": "W32",
+    "security_zone": "public",
+    "cpu_units": 62,
+    "memory_units": 35
+  },
+  {
+    "workload_id": "W33",
+    "security_zone": "public",
+    "cpu_units": 68,
+    "memory_units": 38
+  },
+  {
+    "workload_id": "W34",
+    "security_zone": "restricted",
+    "cpu_units": 27,
+    "memory_units": 47
+  },
+  {
+    "workload_id": "W35",
+    "security_zone": "restricted",
+    "cpu_units": 44,
+    "memory_units": 16
+  },
+  {
+    "workload_id": "W36",
+    "security_zone": "restricted",
+    "cpu_units": 45,
+    "memory_units": 13
+  },
+  {
+    "workload_id": "W37",
+    "security_zone": "restricted",
+    "cpu_units": 28,
+    "memory_units": 21
+  },
+  {
+    "workload_id": "W38",
+    "security_zone": "restricted",
+    "cpu_units": 32,
+    "memory_units": 40
+  },
+  {
+    "workload_id": "W39",
+    "security_zone": "restricted",
+    "cpu_units": 50,
+    "memory_units": 45
+  },
+  {
+    "workload_id": "W40",
+    "security_zone": "restricted",
+    "cpu_units": 42,
+    "memory_units": 10
+  },
+  {
+    "workload_id": "W41",
+    "security_zone": "restricted",
+    "cpu_units": 58,
+    "memory_units": 37
+  },
+  {
+    "workload_id": "W42",
+    "security_zone": "restricted",
+    "cpu_units": 41,
+    "memory_units": 25
+  },
+  {
+    "workload_id": "W43",
+    "security_zone": "restricted",
+    "cpu_units": 23,
+    "memory_units": 23
+  },
+  {
+    "workload_id": "W44",
+    "security_zone": "restricted",
+    "cpu_units": 42,
+    "memory_units": 21
+  },
+  {
+    "workload_id": "W45",
+    "security_zone": "confidential",
+    "cpu_units": 61,
+    "memory_units": 24
+  },
+  {
+    "workload_id": "W46",
+    "security_zone": "internal",
+    "cpu_units": 37,
+    "memory_units": 42
+  },
+  {
+    "workload_id": "W47",
+    "security_zone": "public",
+    "cpu_units": 49,
+    "memory_units": 28
+  },
+  {
+    "workload_id": "W48",
+    "security_zone": "restricted",
+    "cpu_units": 32,
+    "memory_units": 23
+  }
+]

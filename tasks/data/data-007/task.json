@@ -2,13 +2,13 @@
   "schema_version": 1,
   "id": "data-007",
   "category": "data",
-  "title": "馆藏 ISBN 校验、十转十三与跨馆聚合",
+  "title": "多温区订单精确配载与最小成本",
   "owner": "B",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
-    "information_integration",
+    "combinatorial_optimization",
     "constraint_following",
     "state_invariant_reasoning",
     "execution_verification"

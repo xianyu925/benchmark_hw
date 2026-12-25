@@ -2,15 +2,15 @@
   "schema_version": 1,
   "id": "data-006",
   "category": "data",
-  "title": "订阅合同变更、撤销与按日收入确认",
+  "title": "多租户云资源整合与反亲和最小成本",
   "owner": "B",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
   "agent_budget_seconds": 600,
   "capabilities": [
-    "information_integration",
-    "temporal_reasoning",
+    "combinatorial_optimization",
     "constraint_following",
+    "state_invariant_reasoning",
     "execution_verification"
   ]
 }

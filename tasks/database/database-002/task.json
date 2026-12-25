@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "database-002",
   "category": "database",
-  "title": "SQLite 回款池按到期顺序核销报表",
+  "title": "SQLite 单语句：最多 K 笔交易的最大收益报表",
   "owner": "B",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -10,6 +10,7 @@
   "capabilities": [
     "information_integration",
     "cross_file_reasoning",
+    "algorithmic_reasoning",
     "constraint_following",
     "execution_verification"
   ]

@@ -38,7 +38,7 @@ class Database006Tests(unittest.TestCase):
     def test_04_counterexample_partial_commit_on_overdraft_is_rejected(self):
         with workspace_copy(self.TASK_ID, with_reference=True) as (task, workspace):
             source = (workspace / "ledger.py").read_text(encoding="utf-8")
-            needle = 'raise ValueError("insufficient funds in account: " + account_id)'
+            needle = 'raise ValueError("insufficient funds in account: " + account)'
             self.assertIn(needle, source)
             source = source.replace(needle, "break")
             (workspace / "ledger.py").write_text(source, encoding="utf-8")

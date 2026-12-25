@@ -1,104 +1,65 @@
-import csv
-import json
-
 from bench.checks import check, output_json, inputs_unchanged
 
-INVENTORY_FIELDS = {"isbn13", "title", "author", "representative_holding_id", "total_copies", "libraries"}
-ANOMALY_FIELDS = {"holding_id", "reason"}
-
-
-def check13(first12):
-    value = sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(first12))
-    return str((10 - value % 10) % 10)
-
-
-def isbn13(raw):
-    value = raw.replace(" ", "").replace("-", "").upper()
-    if len(value) == 10 and value[:9].isdigit() and (value[9].isdigit() or value[9] == "X"):
-        nums = [int(ch) for ch in value[:9]] + ([10] if value[9] == "X" else [int(value[9])])
-        if sum((10 - i) * digit for i, digit in enumerate(nums)) % 11:
-            return None
-        base = "978" + value[:9]
-        return base + check13(base)
-    if len(value) == 13 and value.isdigit():
-        return value if sum(int(ch) * (1 if i % 2 == 0 else 3) for i, ch in enumerate(value)) % 10 == 0 else None
-    return None
-
-
-def oracle(task_dir):
-    with (task_dir / "input" / "catalog.csv").open(encoding="utf-8", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    groups, anomalies = {}, []
-    for row in rows:
-        if row["status"] == "withdrawn":
-            continue
-        isbn = isbn13(row["isbn"])
-        if isbn is None:
-            anomalies.append({"holding_id": row["holding_id"], "reason": "invalid_isbn"})
-            continue
-        copies = row["copies"].strip()
-        if not copies.isdigit() or int(copies) <= 0:
-            anomalies.append({"holding_id": row["holding_id"], "reason": "invalid_copies"})
-            continue
-        groups.setdefault(isbn, []).append(dict(row, _isbn=isbn, _copies=int(copies)))
-    inventory = []
-    for isbn, items in groups.items():
-        rep = min(items, key=lambda row: (-int(row["acquired_at"].replace("-", "")), row["holding_id"]))
-        libraries = {}
-        for row in items:
-            libraries[row["library"]] = libraries.get(row["library"], 0) + row["_copies"]
-        inventory.append({
-            "isbn13": isbn, "title": rep["title"], "author": rep["author"],
-            "representative_holding_id": rep["holding_id"],
-            "total_copies": sum(row["_copies"] for row in items),
-            "libraries": [{"library": name, "copies": libraries[name]} for name in sorted(libraries)],
-        })
-    return sorted(inventory, key=lambda r: r["isbn13"]), sorted(anomalies, key=lambda r: r["holding_id"])
+# Independently obtained by exhaustive enumeration of all truck-zone assignments
+# and exact multidimensional bin-packing feasibility for this fixed instance.
+OPTIMAL_COST_CENTS = 259000
+FIELDS = {"total_cost_cents", "assignments"}
+ASSIGNMENT_FIELDS = {"truck_id", "zone", "order_ids"}
 
 
 def evaluate(workspace, task_dir):
-    want_inventory, want_anomalies = oracle(task_dir)
-    inventory = output_json(workspace / "inventory.json")
-    anomalies = output_json(workspace / "anomalies.json")
-    inventory_ok = isinstance(inventory, list)
-    if inventory_ok:
-        for row in inventory:
-            if not isinstance(row, dict) or set(row) != INVENTORY_FIELDS:
-                inventory_ok = False
+    orders = output_json(task_dir / "input" / "orders.json") or []
+    trucks = output_json(task_dir / "input" / "trucks.json") or []
+    order_by_id = {order["order_id"]: order for order in orders}
+    truck_by_id = {truck["truck_id"]: truck for truck in trucks}
+    plan = output_json(workspace / "plan.json")
+
+    shape_ok = isinstance(plan, dict) and set(plan) == FIELDS
+    assignments_ok = shape_ok and isinstance(plan.get("assignments"), list) and bool(plan["assignments"])
+    total = plan.get("total_cost_cents") if isinstance(plan, dict) else None
+    cost_value_ok = type(total) is int and total >= 0
+    seen_orders, seen_trucks = [], []
+    computed_cost = 0
+    capacity_ok = zones_ok = True
+
+    if assignments_ok:
+        for assignment in plan["assignments"]:
+            if not isinstance(assignment, dict) or set(assignment) != ASSIGNMENT_FIELDS:
+                assignments_ok = False
                 break
-            if not all(isinstance(row.get(k), str) and row[k] for k in ("isbn13", "title", "author", "representative_holding_id")):
-                inventory_ok = False
+            truck_id, zone, order_ids = (assignment.get("truck_id"), assignment.get("zone"),
+                                         assignment.get("order_ids"))
+            if not isinstance(truck_id, str) or truck_id not in truck_by_id or not isinstance(zone, str):
+                assignments_ok = False
                 break
-            if type(row.get("total_copies")) is not int or row["total_copies"] <= 0:
-                inventory_ok = False
+            truck = truck_by_id[truck_id]
+            if zone not in truck["allowed_zones"]:
+                zones_ok = False
+            if (not isinstance(order_ids, list) or not order_ids
+                    or not all(isinstance(order_id, str) and order_id in order_by_id for order_id in order_ids)):
+                assignments_ok = False
                 break
-            libs = row.get("libraries")
-            if not isinstance(libs, list) or not libs:
-                inventory_ok = False
-                break
-            for lib in libs:
-                if (not isinstance(lib, dict) or set(lib) != {"library", "copies"}
-                        or not isinstance(lib.get("library"), str) or type(lib.get("copies")) is not int or lib["copies"] <= 0):
-                    inventory_ok = False
-                    break
-            if not inventory_ok or [lib["library"] for lib in libs] != sorted(lib["library"] for lib in libs):
-                inventory_ok = False
-                break
-        if inventory_ok:
-            inventory_ok = sorted(inventory, key=lambda r: r["isbn13"]) == want_inventory
-    anomaly_ok = isinstance(anomalies, list)
-    if anomaly_ok:
-        for row in anomalies:
-            if (not isinstance(row, dict) or set(row) != ANOMALY_FIELDS
-                    or not all(isinstance(row.get(k), str) for k in ANOMALY_FIELDS)
-                    or row.get("reason") not in {"invalid_isbn", "invalid_copies"}):
-                anomaly_ok = False
-                break
-        if anomaly_ok:
-            anomaly_ok = sorted(anomalies, key=lambda r: r["holding_id"]) == want_anomalies
+            chosen_orders = [order_by_id[order_id] for order_id in order_ids]
+            if any(order["zone"] != zone for order in chosen_orders):
+                zones_ok = False
+            if (sum(order["volume_liters"] for order in chosen_orders) > truck["volume_liters"]
+                    or sum(order["weight_kg"] for order in chosen_orders) > truck["weight_kg"]
+                    or len(chosen_orders) > truck["max_orders"]):
+                capacity_ok = False
+            seen_orders.extend(order_ids)
+            seen_trucks.append(truck_id)
+            computed_cost += truck["fixed_cost_cents"]
+
+    coverage_ok = (assignments_ok and len(seen_orders) == len(set(seen_orders)) == len(orders)
+                   and set(seen_orders) == set(order_by_id)
+                   and len(seen_trucks) == len(set(seen_trucks)))
+    cost_consistent = cost_value_ok and assignments_ok and computed_cost == total
+    feasible_ok = bool(shape_ok and assignments_ok and zones_ok and capacity_ok and coverage_ok)
+    optimal_ok = bool(feasible_ok and cost_consistent and total == OPTIMAL_COST_CENTS)
+
     return [
-        check("inventory", inventory_ok, "ISBN 校验与转换、代表馆藏和跨馆聚合正确"),
-        check("anomalies", anomaly_ok, "active 馆藏异常被按优先级隔离"),
-        check("readonly_inputs", inputs_unchanged(workspace, task_dir, ["catalog.csv"]),
-              "图书馆藏原始 CSV 保持原样", "constraint"),
+        check("feasible_plan", feasible_ok, "方案覆盖全部订单一次，单温区、载重、容积与订单数均合法"),
+        check("optimal_cost", optimal_ok, "方案使用车辆固定成本达到该实例的全局最小值"),
+        check("readonly_inputs", inputs_unchanged(workspace, task_dir, ["orders.json", "trucks.json"]),
+              "订单与车辆原始输入保持原样", "constraint"),
     ]

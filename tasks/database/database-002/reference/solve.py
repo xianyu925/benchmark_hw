@@ -2,42 +2,72 @@ import sys
 from pathlib import Path
 
 w = Path(sys.argv[1])
-sql = """WITH eligible_invoices AS (
-  SELECT i.customer_id, i.invoice_id, i.due_date, i.amount_cents,
-         COALESCE(SUM(i.amount_cents) OVER (
-           PARTITION BY i.customer_id
-           ORDER BY i.due_date, i.invoice_id
-           ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-         ), 0) AS prior_amount
-  FROM invoices AS i
-  WHERE i.issued_date <= '2026-03-31'
-), pools AS (
-  SELECT customer_id, SUM(amount_cents) AS paid_pool
-  FROM payments
-  WHERE paid_date <= '2026-03-31'
-  GROUP BY customer_id
-), allocated AS (
-  SELECT e.customer_id, e.invoice_id, e.due_date, e.amount_cents,
-         MAX(0, MIN(e.amount_cents, COALESCE(p.paid_pool, 0) - e.prior_amount)) AS paid_cents
-  FROM eligible_invoices AS e
-  LEFT JOIN pools AS p ON p.customer_id = e.customer_id
+sql = """WITH RECURSIVE
+cfg AS (
+  SELECT
+    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_transactions') AS max_transactions,
+    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'fee_cents') AS fee_cents,
+    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'cooldown_days') AS cooldown_days,
+    (SELECT CAST(value AS INTEGER) FROM settings WHERE key = 'max_hold_days') AS max_hold_days
+),
+numbered AS (
+  SELECT symbol, trade_date, price_cents,
+         ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date) AS rn
+  FROM prices
+),
+symbols AS (
+  SELECT DISTINCT symbol FROM prices
+),
+paths(symbol, step, last_rn, profit, buy_dates, sell_dates) AS (
+  SELECT symbol, 0, 0, 0, '', ''
+  FROM symbols
+  UNION ALL
+  SELECT p.symbol,
+         paths.step + 1,
+         p.rn,
+         paths.profit + CASE
+           WHEN paths.step % 2 = 0 THEN -p.price_cents
+           ELSE p.price_cents - cfg.fee_cents
+         END,
+         CASE
+           WHEN paths.step % 2 = 0 THEN
+             CASE WHEN paths.buy_dates = '' THEN p.trade_date
+                  ELSE paths.buy_dates || ',' || p.trade_date END
+           ELSE paths.buy_dates
+         END,
+         CASE
+           WHEN paths.step % 2 = 1 THEN
+             CASE WHEN paths.sell_dates = '' THEN p.trade_date
+                  ELSE paths.sell_dates || ',' || p.trade_date END
+           ELSE paths.sell_dates
+         END
+  FROM paths
+  JOIN cfg ON paths.step < 2 * cfg.max_transactions
+  JOIN numbered AS p
+    ON p.symbol = paths.symbol AND p.rn > paths.last_rn
+   AND (
+     (paths.step % 2 = 0 AND (paths.step = 0 OR p.rn - paths.last_rn > cfg.cooldown_days))
+     OR (paths.step % 2 = 1 AND p.rn - paths.last_rn <= cfg.max_hold_days)
+   )
+),
+completed AS (
+  SELECT symbol, profit, buy_dates, sell_dates
+  FROM paths
+  WHERE step % 2 = 0
+),
+ranked AS (
+  SELECT symbol, profit, buy_dates, sell_dates,
+         ROW_NUMBER() OVER (
+           PARTITION BY symbol ORDER BY profit DESC, buy_dates, sell_dates
+         ) AS position
+  FROM completed
 )
-SELECT customer_id,
-       invoice_id,
-       amount_cents,
-       paid_cents,
-       amount_cents - paid_cents AS outstanding_cents,
-       CASE
-         WHEN amount_cents - paid_cents = 0 THEN 'paid'
-         WHEN paid_cents > 0 THEN 'partial'
-         ELSE 'open'
-       END AS status,
-       CASE
-         WHEN amount_cents - paid_cents > 0 THEN
-           MAX(0, CAST(julianday('2026-03-31') - julianday(due_date) AS INTEGER))
-         ELSE 0
-       END AS overdue_days
-FROM allocated
-ORDER BY customer_id, invoice_id;
+SELECT symbol,
+       profit AS max_profit_cents,
+       buy_dates,
+       sell_dates
+FROM ranked
+WHERE position = 1
+ORDER BY symbol;
 """
 (w / "report.sql").write_text(sql, encoding="utf-8")
