@@ -1,5 +1,6 @@
 """Reference solution: clear interrupted state, repair runtime.json, and replay the queue."""
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -42,8 +43,10 @@ def main():
     results_dir = state / "results"
     if results_dir.is_dir():
         allowed = {job_id + ".json" for job_id in job_ids}
-        for path in results_dir.iterdir():
-            if path.is_file() and path.name not in allowed:
+        for path in sorted(results_dir.iterdir()):
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            elif path.name not in allowed and (path.is_file() or path.is_symlink()):
                 path.unlink()
 
     if run_pipeline(workspace, "--run", 15).returncode != 0:

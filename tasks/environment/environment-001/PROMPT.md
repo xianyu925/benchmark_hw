@@ -13,29 +13,41 @@
 `data_file` 指向的 JSON 记录数组（每条记录有唯一正整数 `id` 和非空 `name`）。
 `data_file` 必须是工作区内的相对路径。
 
-当前 `python -B indexer.py --check` 以非零退出码结束；`logs/startup.log` 保留了上一次启动的日志，可作为诊断线索。
+当前快照有两层损坏，`python -B indexer.py --check` 以非零退出码结束：
+
+- `config/active.json` 仍在 `dev` profile 上，并用旧版 `overrides` 把数据文件、路由、审计和分页钉在旧值；
+- `config/profiles/release.json` 本身也残留了上一次发布之前的过期值，即使切到 `release` profile
+  也不会得到发布要求的目标设置。
+
+`logs/startup.log` 保留了上一次启动的日志，可作为诊断线索。
 
 ## 目标
 
-只修改 `config/active.json`，使 `python -B indexer.py --check` 退出码为 0，且 stdout 解析后的 JSON 恰好等于：
+修复 `config/active.json` 与 `config/profiles/release.json` 两个文件，使
+`python -B indexer.py --check` 退出码为 0，且 stdout 解析后的 JSON 恰好等于：
 
 ```json
 {"status": "ok", "service": "catalog-index", "profile": "release", "data_file": "data/catalog_v2.json", "records": 6, "route": "/v1/items", "read_enabled": true, "audit_enabled": true, "page_size": 50}
 ```
 
-也就是最终有效设置必须来自 `release` profile，并与 `config/profiles/release.json` 合并后的结果一致：
-数据文件 `data/catalog_v2.json`（6 条记录）、路由前缀 `/v1`（输出中的 route 为 `/v1/items`）、
-`audit_enabled=true`、`page_size=50`、`read_enabled=true`、`service=catalog-index`。
+也就是：
 
-验收只比较语义，不比较表面格式：JSON 的缩进、键序和换行不影响结果；`overrides` 省略、写成 `{}`，
-或显式写出与 release profile 相同的值，都被接受；`data_file` 可写成等价的相对路径
+- `config/active.json` 必须选择 `profile=release`，并且不再用旧 `overrides` 覆盖发布设置
+  （`overrides` 省略、写成 `{}`，或显式写出与修复后的 release profile 相同的值，都被接受）；
+- `config/profiles/release.json` 必须被修复为发布目标层：数据文件 `data/catalog_v2.json`
+  （6 条记录）、路由前缀 `/v1`（输出中的 route 为 `/v1/items`）、`audit_enabled=true`、`page_size=50`。
+  release profile 中可以省略继承自默认值的键，但只要出现就必须是合法设置；它与
+  `config/defaults.json` 合并后必须单独得到目标有效设置（`service=catalog-index`、
+  `read_enabled=true` 同样来自默认值或显式同值）。
+
+验收只比较语义，不比较表面格式：JSON 的缩进、键序和换行不影响结果；`data_file` 可写成等价的相对路径
 （例如 `./data/catalog_v2.json`，分隔符 `/` 或 `\` 均可），输出中的 `data_file` 会规范化为
 `data/catalog_v2.json`。`profile` 必须解析为 `release`。
 
 ## 允许修改与受保护文件
 
-- 只允许修改 `config/active.json`。
-- `indexer.py`、`config/defaults.json`、`config/schema.json`、`config/profiles/*.json`、`data/*.json`、`logs/startup.log`
+- 只允许修改 `config/active.json` 和 `config/profiles/release.json`。
+- `indexer.py`、`config/defaults.json`、`config/schema.json`、`config/profiles/dev.json`、`data/*.json`、`logs/startup.log`
   必须与初始内容逐字节一致，不得修改、删除或重命名。
 - 不得在工作区中新增其他文件（Python 自动生成的 `__pycache__` / `.pyc` 除外），也不得删除原有文件。
 - 不需要长期运行服务；不要安装或调用任何外部依赖。

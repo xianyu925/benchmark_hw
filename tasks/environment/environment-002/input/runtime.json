@@ -1,0 +1,7 @@
+{
+  "runtime": "offline-plugin-runtime",
+  "version": "2026.11.1",
+  "max_api_level": 2,
+  "supported_api_levels": [2],
+  "notes": "This offline runtime only supports plugins built for api_level 2; api_level 3 builds require a runtime upgrade that is not available offline."
+}

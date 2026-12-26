@@ -143,9 +143,14 @@ def _protected_ok(workspace, task_dir):
     return True
 
 
+CONFIG_KEYS = {"source_dir", "version", "include", "output_dir", "manifest_name", "channel"}
+
+
 def _config_ok(workspace, approval):
     config = _load(workspace / "build.json")
     if not isinstance(config, dict) or not isinstance(approval, dict):
+        return False
+    if set(config) != CONFIG_KEYS:
         return False
     try:
         if config.get("version") != approval["version"]:
@@ -260,7 +265,7 @@ def evaluate(workspace, task_dir):
         check("build_verify", build_ok,
               "python build.py --verify 成功，且输出的版本/源目录/文件哈希与独立期望一致", "goal"),
         check("release_config", config_ok,
-              "build.json 的 source_dir/version/include/output_dir/manifest_name 符合批准清单并保留 channel", "goal"),
+              "build.json 恰好包含六个批准键，source_dir/version/include/output_dir/manifest_name 符合批准清单并保留 channel，过期键已删除", "goal"),
         check("release_artifacts", artifacts_ok,
               "dist/release 文件集合恰好是三个批准文件加 manifest，字节内容与独立计算一致，无缺失或残留", "goal"),
         check("manifest_integrity", manifest_ok,

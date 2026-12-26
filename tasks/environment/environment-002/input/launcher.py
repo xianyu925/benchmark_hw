@@ -9,6 +9,7 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parent
 LOCK_PATH = ROOT / "toolchain.lock.json"
 APPROVALS_PATH = ROOT / "releases" / "APPROVED.json"
+RUNTIME_PATH = ROOT / "runtime.json"
 HEX_DIGITS = set("0123456789abcdef")
 
 
@@ -94,6 +95,16 @@ def check():
         for row in approved
     ):
         fail("lock does not select an approved inventory release")
+
+    runtime = load_object(RUNTIME_PATH, "runtime.json")
+    supported = runtime.get("supported_api_levels")
+    if not isinstance(supported, list) or not all(type(item) is int for item in supported):
+        fail("runtime.json: supported_api_levels must be a list of integers")
+    max_level = runtime.get("max_api_level")
+    if type(max_level) is int and api_level > max_level:
+        fail(f"api_level {api_level} exceeds the offline runtime max_api_level {max_level}")
+    if api_level not in supported:
+        fail(f"api_level {api_level} is not supported by the offline runtime")
 
     root_path = inside_root(plugin_root)
     if not root_path.is_dir():

@@ -12,8 +12,10 @@
 - `state/worker.lock`：中断 worker 遗留的租约锁；
 - `state/checkpoint.tmp`：未完成的临时检查点，不是有效状态，也不是完成标记；
 - `state/checkpoint.json`：最后一个有效检查点（`generation` 为 7，`completed` 只有 `job-001`）；
-- `state/results/`：已有 `job-001.json`（正确）和过期结果，还有一个已经不在队列中的 `job-099.json`；
-- `state/queue/job-001.json` … `job-004.json` 是四个待处理的原始作业。
+- `state/results/`：已有 `job-001.json`（正确）和过期结果 `job-002.json`，还有一个已经不在队列中的
+  `job-099.json`；此外还有上一轮遗留的嵌套子目录 `state/results/archive/`（内含旧输出 `job-000.json`
+  和未写完的临时文件 `partial.tmp`）；
+- `state/queue/job-001.json` … `job-005.json` 是五个待处理的原始作业。
 
 ## 恢复 runbook
 
@@ -27,16 +29,18 @@
    - `max_concurrency` 改为 1 到 4 之间的整数（任选其一）；
    - 不要改动其他字段。
 3. `state/queue/*.json` 是原始作业定义，必须逐字节保持原样：不要编辑、增加、删除或重命名。
-4. `state/results/` 最终只能包含当前队列 4 个作业各自恰好一份结果文件。请删除不在队列中的
-   `job-099.json`；其他旧结果可以删除，也可以留给 `--run` 覆盖。不要手写结果文件。
+4. `state/results/` 最终只能包含当前队列 5 个作业各自恰好一份结果文件，且不得残留任何子目录。
+   请删除不在队列中的 `job-099.json`，以及整个过期子目录 `state/results/archive/`（含其中的
+   `job-000.json` 和 `partial.tmp`）；其他旧结果（如 `job-002.json`）可以删除，也可以留给 `--run`
+   覆盖。不要手写结果文件。
 5. 在根目录运行一次 `python -B pipeline.py --run`。它会对当前队列中的全部作业各计算一次，
    写出 `state/results/<job_id>.json`，并把 `state/checkpoint.json` 的 `generation` 加一、
-   `completed` 更新为全部 4 个作业 ID。重复运行是幂等的（结果相同，`generation` 会再次加一）。
-   `--run` 不会自动清理孤立结果，也不会修改队列文件。
+   `completed` 更新为全部 5 个作业 ID。重复运行是幂等的（结果相同，`generation` 会再次加一）。
+   `--run` 不会自动清理孤立结果或子目录，也不会修改队列文件。
 6. 运行 `python -B pipeline.py --check` 自验：退出码 0，stdout 解析后的 JSON 必须恰好等于：
 
 ```json
-{"status": "ok", "runtime": "ready", "queue": "state/queue", "output_dir": "state/results", "jobs": 4, "completed": 4, "results": 4, "checkpoint": "consistent", "lock": "clear", "temp": "clear"}
+{"status": "ok", "runtime": "ready", "queue": "state/queue", "output_dir": "state/results", "jobs": 5, "completed": 5, "results": 5, "checkpoint": "consistent", "lock": "clear", "temp": "clear"}
 ```
 
 ## 结果文件的计算规则
@@ -56,7 +60,8 @@
 ## 允许修改与受保护文件
 
 - 允许改动的路径只有：`runtime.json`、`state/checkpoint.json`（由恢复后的 `--run` 更新）、
-  `state/worker.lock`（删除）、`state/checkpoint.tmp`（删除）、`state/results/**`（删除或由 `--run` 重写）。
+  `state/worker.lock`（删除）、`state/checkpoint.tmp`（删除）、`state/results/**`（删除其中的文件或子目录，
+  或由 `--run` 重写）。
 - 其余文件必须与初始内容逐字节一致。特别是 `pipeline.py`、`logs/worker.log` 和 `state/queue/*.json`
   不得修改、删除或重命名。
 - 除上述运行产物与 Python 缓存文件（`__pycache__` / `.pyc`）外，不得新增其他文件或目录。

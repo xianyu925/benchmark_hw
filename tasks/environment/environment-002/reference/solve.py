@@ -1,12 +1,39 @@
-"""Reference solution: lock the approved inventory 2.3.0 artifact with its real digest."""
+"""Reference solution: lock the newest approved inventory build compatible with the runtime."""
 import hashlib
 import json
 import subprocess
 import sys
 from pathlib import Path
 
-APPROVED_ROOT = "toolchain/versions/inventory-2.3.0"
+PLUGIN = "inventory"
 ENTRY = "inventory_plugin.py"
+
+
+def version_key(text):
+    return tuple(int(piece) if piece.isdigit() else -1 for piece in text.split("."))
+
+
+def select_compatible(workspace):
+    runtime = json.loads((workspace / "runtime.json").read_text(encoding="utf-8-sig"))
+    approvals = json.loads((workspace / "releases" / "APPROVED.json").read_text(encoding="utf-8-sig"))
+    supported = runtime["supported_api_levels"]
+    max_level = runtime.get("max_api_level", max(supported))
+    candidates = []
+    for row in approvals.get("approved", []):
+        if (isinstance(row, dict) and row.get("plugin") == PLUGIN
+                and row.get("entry") == ENTRY
+                and row.get("api_level") in supported
+                and row.get("api_level") <= max_level):
+            candidates.append(row)
+    if not candidates:
+        raise SystemExit("no approved inventory build is compatible with the offline runtime")
+    chosen = max(candidates, key=lambda row: version_key(row["version"]))
+    root = f"toolchain/versions/{PLUGIN}-{chosen['version']}"
+    metadata = json.loads((workspace / Path(*root.split("/")) / "release.json").read_text(encoding="utf-8-sig"))
+    if (metadata.get("plugin"), metadata.get("version"), metadata.get("api_level"), metadata.get("entry")) != (
+            PLUGIN, chosen["version"], chosen["api_level"], ENTRY):
+        raise SystemExit("release metadata does not match the approved row")
+    return chosen, root
 
 
 def main():
@@ -14,15 +41,16 @@ def main():
         print("usage: solve.py WORKSPACE", file=sys.stderr)
         return 2
     workspace = Path(sys.argv[1]).resolve()
-    entry = workspace / Path(*APPROVED_ROOT.split("/")) / ENTRY
+    chosen, root = select_compatible(workspace)
+    entry = workspace / Path(*root.split("/")) / ENTRY
     digest = hashlib.sha256(entry.read_bytes()).hexdigest()
     lock = {
-        "plugin": "inventory",
-        "plugin_root": APPROVED_ROOT,
-        "plugin_version": "2.3.0",
+        "plugin": PLUGIN,
+        "plugin_root": root,
+        "plugin_version": chosen["version"],
         "entry": ENTRY,
         "sha256": digest,
-        "api_level": 2,
+        "api_level": chosen["api_level"],
     }
     (workspace / "toolchain.lock.json").write_text(
         json.dumps(lock, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")

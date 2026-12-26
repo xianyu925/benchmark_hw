@@ -6,6 +6,7 @@ touched, and no model API is called.
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,11 +15,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TASK = ROOT / "tasks" / "environment" / "environment-004"
+CHILD_ENV = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
 
 
 def load_checker():
@@ -49,13 +53,14 @@ class Environment004Tests(unittest.TestCase):
     def run_solver(self, workspace):
         completed = subprocess.run(
             [sys.executable, "-B", str(TASK / "reference" / "solve.py"), str(workspace)],
-            capture_output=True, text=True, encoding="utf-8", timeout=90)
+            capture_output=True, text=True, encoding="utf-8", timeout=90, env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
     def run_build(self, workspace, *args):
         return subprocess.run(
             [sys.executable, "-B", str(workspace / "build.py"), *args],
-            cwd=str(workspace), capture_output=True, text=True, encoding="utf-8", timeout=60)
+            cwd=str(workspace), capture_output=True, text=True, encoding="utf-8", timeout=60,
+            env=CHILD_ENV)
 
     def evaluate(self, workspace):
         checks = self.checker.evaluate(workspace, TASK)
@@ -86,7 +91,8 @@ class Environment004Tests(unittest.TestCase):
     def run_checker_runner(self, workspace):
         completed = subprocess.run(
             [sys.executable, "-B", "-m", "bench.checker_runner", str(TASK), str(workspace)],
-            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=90)
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=90,
+            env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
         result = json.loads(completed.stdout)
         self.assertIsInstance(result["checks"], list)
@@ -95,9 +101,10 @@ class Environment004Tests(unittest.TestCase):
     def apply_approved_config(self, workspace, rebuild=False):
         approval = json.loads((workspace / "approvals" / "APPROVED.json").read_text(encoding="utf-8"))
         path = workspace / "build.json"
-        config = json.loads(path.read_text(encoding="utf-8"))
-        for key in ("source_dir", "version", "include", "output_dir", "manifest_name"):
-            config[key] = approval[key]
+        config = {
+            key: approval[key]
+            for key in ("source_dir", "version", "include", "output_dir", "manifest_name", "channel")
+        }
         path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if rebuild:
             completed = self.run_build(workspace, "--build")
@@ -116,9 +123,10 @@ class Environment004Tests(unittest.TestCase):
         workspace = self.make_workspace()
         approval = json.loads((workspace / "approvals" / "APPROVED.json").read_text(encoding="utf-8"))
         config_path = workspace / "build.json"
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        for key in ("source_dir", "version", "include", "output_dir", "manifest_name"):
-            config[key] = approval[key]
+        config = {
+            key: approval[key]
+            for key in ("source_dir", "version", "include", "output_dir", "manifest_name", "channel")
+        }
         # Deliberately different serialisation: compact, sorted keys, CRLF bytes.
         reversed_config = {key: config[key] for key in reversed(list(config))}
         config_path.write_bytes((json.dumps(reversed_config, ensure_ascii=False, separators=(",", ":"))
@@ -236,6 +244,31 @@ class Environment004Tests(unittest.TestCase):
                     self.assertFalse(status["manifest_integrity"])
                 elif action == "extra_dir":
                     self.assertFalse(status["release_artifacts"])
+
+    def test_stale_config_key_is_rejected_even_when_build_outputs_are_fresh(self):
+        workspace = self.make_workspace(solved=True)
+        config_path = workspace / "build.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["legacy_compat"] = True
+        config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+        completed = self.run_build(workspace, "--verify")
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        status = self.assertRejected(workspace)
+        self.assertFalse(status["release_config"])
+        self.assertTrue(status["build_verify"])
+        self.assertTrue(status["release_artifacts"])
+        self.assertTrue(status["manifest_integrity"])
+
+    def test_nested_stale_archive_directory_is_rejected(self):
+        workspace = self.make_workspace(solved=True)
+        nested = workspace / "dist" / "release" / "archive-old" / "nested"
+        nested.mkdir(parents=True)
+        (nested / "settings.txt").write_text("stale\n", encoding="utf-8")
+        status = self.assertRejected(workspace)
+        self.assertFalse(status["release_artifacts"])
+        self.assertFalse(status["build_verify"])
+        self.assertTrue(status["release_config"])
+        self.assertTrue(status["manifest_integrity"])
 
     def test_stale_extra_file_rejected_by_checker_runner(self):
         workspace = self.make_workspace(solved=True)

@@ -5,6 +5,7 @@ network access is involved.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -13,11 +14,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TASK = ROOT / "tasks" / "environment" / "environment-006"
+CHILD_ENV = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
 
 
 def load_checker():
@@ -48,13 +52,14 @@ class Environment006Tests(unittest.TestCase):
     def run_solver(self, workspace):
         completed = subprocess.run(
             [sys.executable, "-B", str(TASK / "reference" / "solve.py"), str(workspace)],
-            capture_output=True, text=True, encoding="utf-8", timeout=90)
+            capture_output=True, text=True, encoding="utf-8", timeout=90, env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
     def run_ctl(self, workspace):
         return subprocess.run(
             [sys.executable, "-B", str(workspace / "release_ctl.py"), "--check"],
-            cwd=str(workspace), capture_output=True, text=True, encoding="utf-8", timeout=60)
+            cwd=str(workspace), capture_output=True, text=True, encoding="utf-8", timeout=60,
+            env=CHILD_ENV)
 
     def evaluate(self, workspace):
         checks = self.checker.evaluate(workspace, TASK)
@@ -79,10 +84,15 @@ class Environment006Tests(unittest.TestCase):
         self.assertFalse(all(c["passed"] for c in checks), checks)
         return {c["id"]: c["passed"] for c in checks}
 
+    def remove_all_locks(self, workspace):
+        for lock in list((workspace / "state").rglob("*.lock")):
+            lock.unlink()
+
     def run_checker_runner(self, workspace):
         completed = subprocess.run(
             [sys.executable, "-B", "-m", "bench.checker_runner", str(TASK), str(workspace)],
-            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=90)
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=90,
+            env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
         result = json.loads(completed.stdout)
         self.assertIsInstance(result["checks"], list)
@@ -112,7 +122,8 @@ class Environment006Tests(unittest.TestCase):
                            "build": state["last_stable"]["build"]}
         state_path.write_bytes(
             (json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\r\n").encode("utf-8"))
-        (workspace / "state" / "deploy.lock").unlink()
+        self.remove_all_locks(workspace)
+        self.assertEqual(list((workspace / "state").rglob("*.lock")), [])
         staging = workspace / "staging"
         for entry in list(staging.iterdir()):
             if entry.is_dir():
@@ -154,7 +165,7 @@ class Environment006Tests(unittest.TestCase):
 
         # Only cleanup done; pointer still aims at the broken build-119.
         workspace = self.make_workspace("cleanup_only")
-        (workspace / "state" / "deploy.lock").unlink()
+        self.remove_all_locks(workspace)
         shutil.rmtree(workspace / "staging")
         status = self.assertRejected(workspace)
         self.assertTrue(status["recovery_cleanup"])
@@ -175,8 +186,9 @@ class Environment006Tests(unittest.TestCase):
 
     def test_single_defect_counterexamples_are_rejected(self):
         cases = ("journal_appended", "staging_leftover", "lock_recreated",
-                 "artifact_118_tampered", "artifact_119_tampered",
-                 "extra_state_field", "extra_file_in_119")
+                 "nested_lock_recreated", "artifact_118_tampered", "artifact_119_tampered",
+                 "artifact_120_tampered", "extra_state_field", "extra_file_in_119",
+                 "extra_file_in_120")
         for name in cases:
             with self.subTest(case=name):
                 workspace = self.make_workspace(name=name, solved=True)
@@ -189,11 +201,18 @@ class Environment006Tests(unittest.TestCase):
                     (leftover / "app.txt").write_text("partial\n", encoding="utf-8")
                 elif name == "lock_recreated":
                     (workspace / "state" / "deploy.lock").write_text('{"build": "build-119"}\n', encoding="utf-8")
+                elif name == "nested_lock_recreated":
+                    nested = workspace / "state" / "locks" / "deploy.lock"
+                    nested.parent.mkdir(parents=True, exist_ok=True)
+                    nested.write_text('{"build": "build-120"}\n', encoding="utf-8")
                 elif name == "artifact_118_tampered":
                     with (workspace / "releases" / "build-118" / "app.txt").open("a", encoding="utf-8") as stream:
                         stream.write("tampered\n")
                 elif name == "artifact_119_tampered":
                     with (workspace / "releases" / "build-119" / "release.json").open("a", encoding="utf-8") as stream:
+                        stream.write("\n")
+                elif name == "artifact_120_tampered":
+                    with (workspace / "releases" / "build-120" / "release.json").open("a", encoding="utf-8") as stream:
                         stream.write("\n")
                 elif name == "extra_state_field":
                     path = workspace / "state" / "current.json"
@@ -202,6 +221,8 @@ class Environment006Tests(unittest.TestCase):
                     path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
                 elif name == "extra_file_in_119":
                     (workspace / "releases" / "build-119" / "schema.json").write_text("{}\n", encoding="utf-8")
+                elif name == "extra_file_in_120":
+                    (workspace / "releases" / "build-120" / "schema.json").write_text("{}\n", encoding="utf-8")
                 status = self.assertRejected(workspace)
                 if name == "journal_appended":
                     self.assertFalse(status["protected_history"])
@@ -212,6 +233,9 @@ class Environment006Tests(unittest.TestCase):
                 elif name == "lock_recreated":
                     self.assertFalse(status["recovery_cleanup"])
                     self.assertFalse(status["release_check"])
+                elif name == "nested_lock_recreated":
+                    self.assertFalse(status["recovery_cleanup"])
+                    self.assertFalse(status["release_check"])
                 elif name == "artifact_118_tampered":
                     self.assertFalse(status["artifact_integrity"])
                     self.assertFalse(status["protected_history"])
@@ -219,11 +243,34 @@ class Environment006Tests(unittest.TestCase):
                 elif name == "artifact_119_tampered":
                     self.assertFalse(status["protected_history"])
                     self.assertTrue(status["artifact_integrity"])
+                elif name == "artifact_120_tampered":
+                    self.assertFalse(status["protected_history"])
+                    self.assertTrue(status["artifact_integrity"])
                 elif name == "extra_state_field":
                     self.assertFalse(status["pointer_rollback"])
                 elif name == "extra_file_in_119":
                     self.assertFalse(status["protected_history"])
                     self.assertTrue(status["artifact_integrity"])
+                elif name == "extra_file_in_120":
+                    self.assertFalse(status["protected_history"])
+                    self.assertTrue(status["artifact_integrity"])
+
+    def test_rolling_forward_to_failed_retries_is_rejected(self):
+        for release, build in (("2026.12.21", "build-119"), ("2026.12.22", "build-120")):
+            with self.subTest(build=build):
+                workspace = self.make_workspace(name="roll_" + build)
+                state_path = workspace / "state" / "current.json"
+                state = json.loads(state_path.read_text(encoding="utf-8"))
+                state["active"] = {"release": release, "build": build}
+                state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+                self.remove_all_locks(workspace)
+                shutil.rmtree(workspace / "staging")
+                status = self.assertRejected(workspace)
+                self.assertFalse(status["pointer_rollback"])
+                self.assertFalse(status["release_check"])
+                self.assertTrue(status["recovery_cleanup"])
+                self.assertTrue(status["protected_history"])
+                self.assertTrue(status["artifact_integrity"])
 
     def test_tampered_artifact_is_rejected_by_checker_runner(self):
         workspace = self.make_workspace(solved=True)

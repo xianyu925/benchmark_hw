@@ -7,5 +7,6 @@
   ],
   "output_dir": "dist/release",
   "manifest_name": "manifest.json",
-  "channel": "stable"
+  "channel": "stable",
+  "legacy_compat": true
 }

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "environment-005",
   "category": "environment",
-  "title": "恢复本地指标服务的绑定、路由与只读数据配置",
+  "title": "恢复本地指标服务的绑定、路由、只读数据与请求上限配置",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -11,6 +11,7 @@
     "diagnosis",
     "configuration_repair",
     "local_service_verification",
+    "protocol_limit_enforcement",
     "security_constraints"
   ]
 }

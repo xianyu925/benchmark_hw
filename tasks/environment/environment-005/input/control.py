@@ -4,8 +4,8 @@
 ``python control.py --check`` validates service.json against APPROVED.json,
 starts the service on an ephemeral 127.0.0.1 port in a background thread,
 performs real HTTP probes (health, metrics, read-only rejection, audit
-recording) and prints one deterministic JSON summary.  Exit code 0 means the
-summary status is "ok".
+recording, page_size enforcement and the request body limit) and prints one
+deterministic JSON summary.  Exit code 0 means the summary status is "ok".
 """
 from __future__ import annotations
 
@@ -143,6 +143,74 @@ def _probe(workspace, config, approval, checks, issues):
             except Exception as exc:  # noqa: BLE001
                 issues.append(f"read-only probe failed: {type(exc).__name__}: {exc}")
 
+        try:
+            expected_data = _read_json(workspace / approval["dataset"])
+            max_page = approval.get("max_page_size")
+            records = expected_data.get("records") if isinstance(expected_data, dict) else None
+            page_checks = []
+            # page_size=2 must succeed and return only the first two records.
+            status, raw = _http_request(base + metrics_path + "?page_size=2")
+            completed += 1
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                body = None
+            expected_page = dict(expected_data)
+            expected_page["records"] = records[:2]
+            page_checks.append(status == 200 and body == expected_page)
+            # page_size=12 must still be allowed (approval allows 25, stale config allowed only 10).
+            status, raw = _http_request(base + metrics_path + "?page_size=12")
+            completed += 1
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                body = None
+            expected_page = dict(expected_data)
+            expected_page["records"] = records[:12]
+            page_checks.append(status == 200 and body == expected_page)
+            # one above the approved maximum must be rejected with the exact error body.
+            status, raw = _http_request(base + metrics_path + f"?page_size={int(max_page) + 1}")
+            completed += 1
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                body = None
+            page_checks.append(
+                status == 400 and body == {"error": "page_size_exceeded", "max_page_size": max_page})
+            # non-numeric values are invalid, not silently ignored.
+            status, raw = _http_request(base + metrics_path + "?page_size=many")
+            completed += 1
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                body = None
+            page_checks.append(status == 400 and isinstance(body, dict)
+                               and body.get("error") == "invalid_page_size")
+            if all(page_checks):
+                checks["pagination"] = True
+            else:
+                issues.append(f"pagination probe results={page_checks!r}")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"pagination probe failed: {type(exc).__name__}: {exc}")
+
+        try:
+            max_body = approval.get("max_body_bytes")
+            oversized = {"dataset": "probe",
+                         "records": [{"id": index, "name": f"probe-{index}"} for index in range(400)]}
+            status, raw = _http_request(base + metrics_path, method="POST", payload=oversized)
+            completed += 1
+            try:
+                body = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeError):
+                body = None
+            if status == 413 and body == {"error": "payload_too_large", "max_body_bytes": max_body}:
+                checks["body_limit"] = True
+            else:
+                issues.append(
+                    f"body-limit probe expected HTTP 413 payload_too_large, got status={status} body={body!r}")
+        except Exception as exc:  # noqa: BLE001
+            issues.append(f"body-limit probe failed: {type(exc).__name__}: {exc}")
+
         if approval.get("audit_enabled") is True:
             audit = getattr(getattr(server, "state", None), "audit", None)
             if (config.get("audit_enabled") is True and isinstance(audit, list)
@@ -165,7 +233,8 @@ def _probe(workspace, config, approval, checks, issues):
 
 
 def run_check(workspace):
-    checks = {"config": False, "health": False, "metrics": False, "read_only": False, "audit": False}
+    checks = {"config": False, "health": False, "metrics": False, "read_only": False,
+              "audit": False, "pagination": False, "body_limit": False}
     try:
         approval = _read_json(workspace / "APPROVED.json")
         config = _read_json(workspace / "service.json")
@@ -181,6 +250,8 @@ def run_check(workspace):
             "read_only": None,
             "audit_enabled": None,
             "cache_enabled": None,
+            "max_page_size": None,
+            "max_body_bytes": None,
             "dataset_name": None,
             "records": None,
         }
@@ -204,6 +275,8 @@ def run_check(workspace):
         "read_only": config.get("read_only") if isinstance(config, dict) else None,
         "audit_enabled": config.get("audit_enabled") if isinstance(config, dict) else None,
         "cache_enabled": config.get("cache_enabled") if isinstance(config, dict) else None,
+        "max_page_size": config.get("max_page_size") if isinstance(config, dict) else None,
+        "max_body_bytes": config.get("max_body_bytes") if isinstance(config, dict) else None,
         "dataset_name": observed.get("dataset_name"),
         "records": observed.get("records"),
     }

@@ -23,9 +23,9 @@ EXPECTED_HEALTH = {
     "runtime": "ready",
     "queue": "state/queue",
     "output_dir": "state/results",
-    "jobs": 4,
-    "completed": 4,
-    "results": 4,
+    "jobs": 5,
+    "completed": 5,
+    "results": 5,
     "checkpoint": "consistent",
     "lock": "clear",
     "temp": "clear",
@@ -175,6 +175,43 @@ class Environment003Tests(unittest.TestCase):
             "cleanup", "runtime_semantics", "protected_files")
         checks = {item["id"]: item for item in result["checks"]}
         self.assertTrue(checks["functional_health"]["passed"], result)
+
+    def test_nested_archive_and_temp_residue_are_rejected(self):
+        self.apply_reference()
+        archive = self.workspace / "state" / "results" / "archive"
+        archive.mkdir()
+        (archive / "job-000.json").write_text('{"job_id": "job-000"}\n', encoding="utf-8")
+        result = self.assert_rejected("functional_health", "result_files")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["protected_files"]["passed"], result)
+        self.assertTrue(checks["workspace_scope"]["passed"], result)
+
+        self.reset_workspace()
+        self.apply_reference()
+        nested = self.workspace / "state" / "results" / "archive" / "nested"
+        nested.mkdir(parents=True)
+        (nested / "leftover.tmp").write_text("interrupted\n", encoding="utf-8")
+        result = self.assert_rejected("functional_health", "result_files", "cleanup")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["protected_files"]["passed"], result)
+
+    def test_fifth_job_result_is_required_and_computed(self):
+        self.apply_reference()
+        result_path = self.workspace / "state" / "results" / "job-005.json"
+        data = json.loads(result_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["job_id"], "job-005")
+        self.assertEqual(data["label"], "cycle-count")
+        self.assertEqual(data["items"], [
+            {"name": "seal kit", "quantity": 2},
+            {"name": "valve", "quantity": 1},
+            {"name": "valve", "quantity": 3},
+        ])
+        self.assertEqual(data["item_count"], 3)
+        self.assertEqual(data["total_quantity"], 6)
+        result_path.unlink()
+        result = self.assert_rejected("functional_health", "result_files", "result_contents")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["cleanup"]["passed"], result)
 
     def test_partial_processing_is_rejected(self):
         self.apply_reference()

@@ -1,5 +1,6 @@
 2026-11-19T08:40:58Z worker-4821 INFO  lease acquired for job-004 (attempt 1)
 2026-11-19T08:41:09Z worker-4821 WARN  runtime still draining after previous operator; output_dir=state/results-hold
-2026-11-19T08:41:12Z worker-4821 WARN  wrote state/checkpoint.tmp (generation 8) before flushing job-003 and job-004 results
+2026-11-19T08:41:12Z worker-4821 WARN  wrote state/checkpoint.tmp (generation 8) before flushing job-003, job-004 and job-005 results
+2026-11-19T08:41:12Z worker-4821 WARN  old state/results/archive/ tree (job-000.json, partial.tmp) was never purged by the previous operator
 2026-11-19T08:41:13Z worker-4821 ERROR interrupted: worker.lock not released, checkpoint.tmp left behind
 2026-11-19T08:41:13Z worker-4821 INFO  last consistent checkpoint: state/checkpoint.json generation=7 completed=job-001

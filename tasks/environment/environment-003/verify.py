@@ -11,9 +11,9 @@ EXPECTED_HEALTH = {
     "runtime": "ready",
     "queue": "state/queue",
     "output_dir": "state/results",
-    "jobs": 4,
-    "completed": 4,
-    "results": 4,
+    "jobs": 5,
+    "completed": 5,
+    "results": 5,
     "checkpoint": "consistent",
     "lock": "clear",
     "temp": "clear",
@@ -157,8 +157,15 @@ def evaluate(workspace, task_dir):
     results_dir = workspace / "state" / "results"
     actual_names = _visible_files(results_dir)
     wanted_names = {job_id + ".json" for job_id in expected}
-    files_ok = bool(expected) and actual_names == wanted_names
-    message = "state/results 恰好包含每个队列作业的一份结果文件"
+    subdirs = []
+    try:
+        if results_dir.is_dir():
+            subdirs = sorted(path.relative_to(results_dir).as_posix()
+                             for path in results_dir.rglob("*") if path.is_dir())
+    except OSError:
+        subdirs = None
+    files_ok = bool(expected) and actual_names == wanted_names and subdirs == []
+    message = "state/results 恰好包含每个队列作业的一份结果文件，且没有残留子目录"
     if not files_ok and actual_names is not None:
         missing = sorted(wanted_names - actual_names)
         extra = sorted(actual_names - wanted_names)
@@ -166,6 +173,10 @@ def evaluate(workspace, task_dir):
             message += "；缺失 " + ", ".join(missing)
         if extra:
             message += "；多余 " + ", ".join(extra)
+        if subdirs:
+            message += "；多余子目录 " + ", ".join(subdirs)
+        elif subdirs is None:
+            message += "；子目录不可读"
     elif not files_ok:
         message += "；结果目录缺失或不可读"
     checks.append(check("result_files", files_ok, message))

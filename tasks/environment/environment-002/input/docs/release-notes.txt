@@ -1,14 +1,22 @@
 Offline plugin runtime - release notes
 ======================================
 
+inventory 2.3.1  (api_level 3)  APPROVED   preview, released 2026-11-05
+    Entry: inventory_plugin.py
+    Approved only for newer runtimes that support api_level 3. The current
+    offline runtime is pinned to api_level 2 (see runtime.json), so this build
+    is NOT compatible with it and must not be locked here.
+
 inventory 2.3.0  (api_level 2)  APPROVED   stable, released 2026-10-02
     Entry: inventory_plugin.py
-    This is the only inventory build approved for the current offline runtime.
+    This is the newest approved inventory build compatible with the current
+    offline runtime (api_level 2).
 
 inventory 2.0.0  (api_level 1)  REVOKED    legacy, released 2025-04-18
     Entry: inventory_plugin.py
     Kept for audit only. API level 1 is no longer supported.
 
 The launcher locks one approved build by (plugin_root, plugin_version, entry,
-api_level, sha256). The sha256 is the digest of the entry file's actual bytes;
-release metadata does not carry digests.
+api_level, sha256) and checks that its api_level is supported by runtime.json.
+The sha256 is the digest of the entry file's actual bytes; release metadata
+does not carry digests.

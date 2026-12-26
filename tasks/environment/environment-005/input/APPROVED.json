@@ -9,6 +9,8 @@
   "read_only": true,
   "audit_enabled": true,
   "cache_enabled": false,
+  "max_page_size": 25,
+  "max_body_bytes": 4096,
   "editable": [
     "bind_host",
     "api_prefix",
@@ -16,7 +18,9 @@
     "health_path",
     "read_only",
     "audit_enabled",
-    "cache_enabled"
+    "cache_enabled",
+    "max_page_size",
+    "max_body_bytes"
   ],
   "preserve": {
     "port": 9137,

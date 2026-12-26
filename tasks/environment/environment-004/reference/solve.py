@@ -9,10 +9,19 @@ def main():
     workspace = Path(sys.argv[1]).resolve()
     approval = json.loads((workspace / "approvals" / "APPROVED.json").read_text(encoding="utf-8-sig"))
     config_path = workspace / "build.json"
-    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    for key in ("source_dir", "version", "output_dir", "manifest_name"):
-        config[key] = approval[key]
-    config["include"] = list(approval["include"])
+    previous = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    channel = previous.get("channel") if isinstance(previous, dict) else None
+    if not isinstance(channel, str) or not channel:
+        channel = approval["channel"]
+    # Rebuild from the approved release order and drop stale keys such as legacy_compat.
+    config = {
+        "source_dir": approval["source_dir"],
+        "version": approval["version"],
+        "include": list(approval["include"]),
+        "output_dir": approval["output_dir"],
+        "manifest_name": approval["manifest_name"],
+        "channel": channel,
+    }
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     output_dir = (workspace / approval["output_dir"]).resolve()

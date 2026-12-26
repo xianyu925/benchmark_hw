@@ -8,6 +8,8 @@
   "read_only": false,
   "audit_enabled": false,
   "cache_enabled": true,
+  "max_page_size": 10,
+  "max_body_bytes": 65536,
   "request_timeout_seconds": 5,
   "log_level": "INFO"
 }

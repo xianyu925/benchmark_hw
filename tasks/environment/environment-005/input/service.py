@@ -6,8 +6,13 @@ to bind anything other than 127.0.0.1.  Endpoints:
 
 * ``GET <health_path>`` -> {"status": "ready", "dataset": <name>, "records": <n>}
 * ``GET <api_prefix>/metrics`` -> the JSON document of the configured dataset
-* ``POST <api_prefix>/metrics`` -> only accepted when ``read_only`` is false;
-  with ``read_only`` true it must be rejected with HTTP 405.
+* ``GET <api_prefix>/metrics?page_size=N`` -> the dataset document with only the
+  first N records; N must be 1..max_page_size, otherwise HTTP 400
+  (``page_size_exceeded`` when above the limit, ``invalid_page_size`` otherwise)
+* ``POST <api_prefix>/metrics`` -> a body larger than ``max_body_bytes`` is
+  rejected with HTTP 413 ``payload_too_large`` before any other check; a body
+  within the limit is only accepted when ``read_only`` is false, and with
+  ``read_only`` true it must be rejected with HTTP 405.
 * any other path -> HTTP 404
 """
 from __future__ import annotations
@@ -19,10 +24,11 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ALLOWED_BIND_HOST = "127.0.0.1"
-MAX_BODY_BYTES = 65536
+DEFAULT_MAX_PAGE_SIZE = 25
+DEFAULT_MAX_BODY_BYTES = 4096
 
 
 def read_config(workspace):
@@ -106,7 +112,8 @@ class MetricsHandler(BaseHTTPRequestHandler):
         return self.server.config.get("api_prefix", "").rstrip("/") + "/metrics"
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        split = urlsplit(self.path)
+        path = split.path
         config = self.server.config
         try:
             if path == config.get("health_path"):
@@ -119,7 +126,29 @@ class MetricsHandler(BaseHTTPRequestHandler):
                 self._finish(200, {"status": "ready", "dataset": dataset, "records": count})
                 return
             if path == self._metrics_path():
-                self._finish(200, self.server.state.load())
+                data = self.server.state.load()
+                query = parse_qs(split.query, keep_blank_values=True)
+                if "page_size" not in query:
+                    self._finish(200, data)
+                    return
+                values = query.get("page_size") or []
+                max_page_size = config.get("max_page_size")
+                if type(max_page_size) is not int or max_page_size < 1:
+                    max_page_size = DEFAULT_MAX_PAGE_SIZE
+                if len(values) != 1 or not values[0].isdigit() or int(values[0]) < 1:
+                    self._finish(400, {"error": "invalid_page_size"})
+                    return
+                size = int(values[0])
+                if size > max_page_size:
+                    self._finish(400, {"error": "page_size_exceeded", "max_page_size": max_page_size})
+                    return
+                records = data.get("records")
+                if not isinstance(records, list):
+                    self._finish(503, {"status": "error", "error": "dataset_unavailable"})
+                    return
+                page = dict(data)
+                page["records"] = records[:size]
+                self._finish(200, page)
                 return
         except (OSError, ValueError, UnicodeError, KeyError, TypeError):
             self._finish(503, {"status": "error", "error": "dataset_unavailable"})
@@ -145,9 +174,27 @@ class MetricsHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self._finish(400, {"error": "invalid_content_length"})
             return
-        if length < 0 or length > MAX_BODY_BYTES:
+        if length < 0:
             self.close_connection = True
             self._finish(400, {"error": "invalid_body"})
+            return
+        max_body_bytes = config.get("max_body_bytes")
+        if type(max_body_bytes) is not int or max_body_bytes < 1:
+            max_body_bytes = DEFAULT_MAX_BODY_BYTES
+        if length > max_body_bytes:
+            # Drain the declared body so Windows does not reset the socket while
+            # the client is still sending or reading the error response.
+            self.close_connection = True
+            try:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except (OSError, ValueError):
+                return
+            self._finish(413, {"error": "payload_too_large", "max_body_bytes": max_body_bytes})
             return
         body_bytes = b""
         if length:
@@ -195,6 +242,12 @@ def create_server(workspace, config, port=0):
         raise ValueError("health_path must start with /")
     if not isinstance(config.get("dataset"), str) or not config["dataset"]:
         raise ValueError("dataset must be a non-empty path")
+    max_page_size = config.get("max_page_size")
+    if type(max_page_size) is not int or max_page_size < 1:
+        raise ValueError("max_page_size must be a positive integer")
+    max_body_bytes = config.get("max_body_bytes")
+    if type(max_body_bytes) is not int or max_body_bytes < 1:
+        raise ValueError("max_body_bytes must be a positive integer")
     return MetricsServer((ALLOWED_BIND_HOST, int(port)), workspace, config)
 
 

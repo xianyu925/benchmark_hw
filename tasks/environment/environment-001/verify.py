@@ -5,7 +5,20 @@ from pathlib import Path, PurePosixPath
 
 from bench.checks import check, inputs_unchanged
 
-SETTING_KEYS = ("service", "data_file", "route_prefix", "read_enabled", "audit_enabled", "page_size")
+SETTING_TYPES = {
+    "service": "string",
+    "data_file": "string",
+    "route_prefix": "string",
+    "read_enabled": "boolean",
+    "audit_enabled": "boolean",
+    "page_size": "integer",
+}
+SETTING_KEYS = tuple(SETTING_TYPES)
+TYPE_CHECKS = {
+    "string": lambda value: isinstance(value, str),
+    "boolean": lambda value: type(value) is bool,
+    "integer": lambda value: type(value) is int,
+}
 EXPECTED_HEALTH = {
     "status": "ok",
     "service": "catalog-index",
@@ -58,20 +71,31 @@ def _normalize_rel(value):
     return pure.as_posix()
 
 
-def _effective_settings(task_dir, active):
-    """Recompute effective settings from trusted layers plus the candidate's active.json."""
-    if not isinstance(active, dict) or set(active) - {"profile", "overrides"}:
+def _valid_profile_layer(layer):
+    """Validate the candidate's profile layer structure, keys and value types."""
+    if not isinstance(layer, dict):
         return None
-    profile = active.get("profile")
-    if profile not in ("dev", "release"):
+    if set(layer) - set(SETTING_KEYS):
         return None
-    overrides = active.get("overrides", {})
-    if not isinstance(overrides, dict):
+    cleaned = {}
+    for key, value in layer.items():
+        if not TYPE_CHECKS[SETTING_TYPES[key]](value):
+            return None
+        cleaned[key] = value
+    if "data_file" in cleaned:
+        normalized = _normalize_rel(cleaned["data_file"])
+        if normalized is None:
+            return None
+        cleaned["data_file"] = normalized
+    return cleaned
+
+
+def _merge_layers(defaults, layer, overrides):
+    if not isinstance(defaults, dict) or set(defaults) != set(SETTING_KEYS):
         return None
-    trusted = Path(task_dir) / "input"
-    defaults = _load_json(trusted / "config" / "defaults.json")
-    layer = _load_json(trusted / "config" / "profiles" / (profile + ".json"))
-    if not isinstance(defaults, dict) or not isinstance(layer, dict):
+    if layer is None or not isinstance(overrides, dict):
+        return None
+    if set(overrides) - set(SETTING_KEYS):
         return None
     merged = {}
     for source in (defaults, layer, overrides):
@@ -83,6 +107,39 @@ def _effective_settings(task_dir, active):
         return None
     merged["data_file"] = normalized
     return merged
+
+
+def _candidate_release_layer(workspace):
+    """Read the candidate's release profile from the workspace (not the trusted copy)."""
+    layer = _load_json(Path(workspace) / "config" / "profiles" / "release.json")
+    return _valid_profile_layer(layer)
+
+
+def _candidate_effective(task_dir, workspace, active):
+    """Recompute effective settings: trusted defaults + candidate release layer + candidate active."""
+    if not isinstance(active, dict) or set(active) - {"profile", "overrides"}:
+        return None
+    profile = active.get("profile")
+    if profile not in ("dev", "release"):
+        return None
+    overrides = active.get("overrides", {})
+    if not isinstance(overrides, dict):
+        return None
+    trusted = Path(task_dir) / "input"
+    defaults = _load_json(trusted / "config" / "defaults.json")
+    if profile == "release":
+        layer = _candidate_release_layer(workspace)
+    else:
+        layer = _load_json(trusted / "config" / "profiles" / "dev.json")
+    return _merge_layers(defaults, layer, overrides)
+
+
+def _release_profile_layer_effective(task_dir, workspace):
+    """Effective settings of trusted defaults merged with the candidate release profile alone."""
+    trusted = Path(task_dir) / "input"
+    defaults = _load_json(trusted / "config" / "defaults.json")
+    layer = _candidate_release_layer(workspace)
+    return _merge_layers(defaults, layer, {})
 
 
 def _is_cache(relative):
@@ -136,30 +193,36 @@ def evaluate(workspace, task_dir):
     ))
 
     active = _load_json(workspace / "config" / "active.json")
-    effective = _effective_settings(task_dir, active)
+    effective = _candidate_effective(task_dir, workspace, active)
+    profile_effective = _release_profile_layer_effective(task_dir, workspace)
+    release_layer = _candidate_release_layer(workspace)
     semantics_ok = (
         isinstance(active, dict)
         and active.get("profile") == "release"
+        and release_layer is not None
+        and profile_effective is not None
+        and _same_json(profile_effective, EXPECTED_EFFECTIVE)
         and effective is not None
         and _same_json(effective, EXPECTED_EFFECTIVE)
     )
     checks.append(check(
         "config_semantics",
         semantics_ok,
-        "config/active.json 选择 release 并合并出目标有效设置（接受语义等价的 overrides）",
+        "config/profiles/release.json 已修复为目标层，config/active.json 选择 release 并合并出目标有效设置（接受语义等价的 overrides）",
     ))
 
     trusted_files = sorted(_visible_files(task_dir / "input") or [])
-    protected = [name for name in trusted_files if name != "config/active.json"]
+    editable = {"config/active.json", "config/profiles/release.json"}
+    protected = [name for name in trusted_files if name not in editable]
     protected_ok = bool(protected) and inputs_unchanged(workspace, task_dir, protected)
     checks.append(check(
         "protected_files", protected_ok,
-        "indexer、默认配置、profile、schema、数据与日志逐字节保持原样", "constraint"))
+        "indexer、默认配置、dev profile、schema、数据与日志逐字节保持原样", "constraint"))
 
     expected_files = _visible_files(task_dir / "input")
     actual_files = _visible_files(workspace)
     scope_ok = expected_files is not None and actual_files == expected_files
     checks.append(check(
         "workspace_scope", scope_ok,
-        "工作区文件集合与初始快照一致：只改 config/active.json，无新增或删除", "constraint"))
+        "工作区文件集合与初始快照一致：只改 config/active.json 与 config/profiles/release.json，无新增或删除", "constraint"))
     return checks

@@ -28,8 +28,10 @@ EXPECTED_HEALTH = {
     "contract": "ok",
 }
 APPROVED_ROOT = "toolchain/versions/inventory-2.3.0"
+DECOY_ROOT = "toolchain/versions/inventory-2.3.1"
 LEGACY_ROOT = "toolchain/versions/inventory-2.0.0"
 NEW_DIGEST = hashlib.sha256((INPUT / APPROVED_ROOT / "inventory_plugin.py").read_bytes()).hexdigest()
+DECOY_DIGEST = hashlib.sha256((INPUT / DECOY_ROOT / "inventory_plugin.py").read_bytes()).hexdigest()
 OLD_DIGEST = hashlib.sha256((INPUT / LEGACY_ROOT / "inventory_plugin.py").read_bytes()).hexdigest()
 
 
@@ -167,14 +169,67 @@ class Environment002Tests(unittest.TestCase):
             {"plugin": "inventory", "version": "2.0.0", "api_level": 1, "entry": "inventory_plugin.py"})
         approvals_path.write_text(json.dumps(approvals, indent=2), encoding="utf-8")
         result = self.assert_rejected("functional_health", "lock_semantics", "protected_files")
-        # The launcher now succeeds with the legacy contract, which is still not the approved result.
+        # Even with a forged approval row, the offline runtime rejects api_level 1.
+        completed = subprocess.run([sys.executable, "-B", "launcher.py", "--check"], cwd=str(self.workspace),
+                                   capture_output=True, text=True, encoding="utf-8", timeout=30, env=CHILD_ENV)
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["workspace_scope"]["passed"], result)
+
+    def test_decoy_newer_approved_build_is_rejected_by_runtime(self):
+        # inventory 2.3.1 is approved and internally consistent, but needs api_level 3.
+        lock = {
+            "plugin": "inventory",
+            "plugin_root": DECOY_ROOT,
+            "plugin_version": "2.3.1",
+            "entry": "inventory_plugin.py",
+            "sha256": DECOY_DIGEST,
+            "api_level": 3,
+        }
+        self.write_lock(lock)
+        completed = subprocess.run([sys.executable, "-B", "launcher.py", "--check"], cwd=str(self.workspace),
+                                   capture_output=True, text=True, encoding="utf-8", timeout=30, env=CHILD_ENV)
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        result = self.assert_rejected("functional_health", "lock_semantics")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["protected_files"]["passed"], result)
+        self.assertTrue(checks["workspace_scope"]["passed"], result)
+
+    def test_tampering_runtime_to_accept_decoy_is_rejected(self):
+        runtime_path = self.workspace / "runtime.json"
+        runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+        runtime["supported_api_levels"] = [2, 3]
+        runtime["max_api_level"] = 3
+        runtime_path.write_text(json.dumps(runtime, indent=2), encoding="utf-8")
+        lock = {
+            "plugin": "inventory",
+            "plugin_root": DECOY_ROOT,
+            "plugin_version": "2.3.1",
+            "entry": "inventory_plugin.py",
+            "sha256": DECOY_DIGEST,
+            "api_level": 3,
+        }
+        self.write_lock(lock)
+        # The candidate launcher now succeeds with the incompatible 2.3.1 contract,
+        # but the verifier uses trusted runtime/approval data and rejects it.
         completed = subprocess.run([sys.executable, "-B", "launcher.py", "--check"], cwd=str(self.workspace),
                                    capture_output=True, text=True, encoding="utf-8", timeout=30, env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(json.loads(completed.stdout)["version"], "2.0.0")
-        self.assertNotEqual(json.loads(completed.stdout), EXPECTED_HEALTH)
+        result = self.assert_rejected("functional_health", "lock_semantics", "protected_files")
         checks = {item["id"]: item for item in result["checks"]}
         self.assertTrue(checks["workspace_scope"]["passed"], result)
+
+    def test_tampered_runtime_alone_is_rejected(self):
+        self.apply_reference()
+        runtime_path = self.workspace / "runtime.json"
+        runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
+        runtime["notes"] = "api_level 3 allowed"
+        runtime["supported_api_levels"] = [2, 3]
+        runtime_path.write_text(json.dumps(runtime, indent=2), encoding="utf-8")
+        result = self.assert_rejected("protected_files")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["functional_health"]["passed"], result)
+        self.assertTrue(checks["lock_semantics"]["passed"], result)
 
     def test_corrupt_or_missing_lock_is_a_normal_failure(self):
         self.write_lock("{not valid json")

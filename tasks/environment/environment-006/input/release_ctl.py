@@ -7,7 +7,8 @@ exits 0 only when:
 * ``state/current.json`` has valid ``active`` and ``last_stable`` pointers and
   ``active`` equals ``last_stable`` (the rollback landed);
 * the active snapshot verifies against its manifest (sha256, size, file set);
-* the stale ``state/deploy.lock`` is gone;
+* no stale deploy lock remains anywhere under ``state/`` (any ``*.lock`` file,
+  including ``state/deploy.lock`` and ``state/locks/deploy.lock``);
 * ``staging/`` holds no unfinished entries.
 """
 from __future__ import annotations
@@ -134,10 +135,22 @@ def run_check():
     else:
         summary["integrity"] = "failed"
 
-    lock_present = (ROOT / "state" / "deploy.lock").exists()
+    state_dir = ROOT / "state"
+    lock_files = []
+    try:
+        if state_dir.is_dir():
+            lock_files = sorted(
+                path.relative_to(ROOT).as_posix()
+                for path in state_dir.rglob("*.lock")
+                if path.is_file() or path.is_symlink()
+            )
+    except OSError:
+        issues.append("cannot scan state directory for deploy locks")
+        lock_files = ["state/*.lock"]
+    lock_present = bool(lock_files)
     summary["lock"] = "present" if lock_present else "clear"
-    if lock_present:
-        issues.append("stale deploy lock is present: state/deploy.lock")
+    for rel in lock_files:
+        issues.append(f"stale deploy lock is present: {rel}")
 
     staging = ROOT / "staging"
     dirty = False

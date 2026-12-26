@@ -18,7 +18,7 @@ EXPECTED_ACTIVE = "2026.12.20"
 EXPECTED_BUILD = "build-118"
 EXPECTED_FILES = 3
 EDITABLE_POINTER_FILES = {"state/current.json"}
-DELETABLE = {"state/deploy.lock"}
+DELETABLE = {"state/deploy.lock", "state/locks/deploy.lock"}
 
 
 def _load(path):
@@ -40,6 +40,30 @@ def _json_equal(left, right):
     return left == right
 
 
+def _journal_last_complete(task_dir):
+    """Read the trusted append-only journal and return the last deploy_complete pointer."""
+    path = Path(task_dir) / "input" / "state" / "journal.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    latest = None
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event") != "deploy_complete":
+            continue
+        release, build = event.get("release"), event.get("build")
+        if isinstance(release, str) and release and isinstance(build, str) and build:
+            latest = {"release": release, "build": build}
+    return latest
+
+
 def _expected_state(task_dir):
     original = _load(task_dir / "input" / "state" / "current.json")
     if not isinstance(original, dict) or not isinstance(original.get("last_stable"), dict):
@@ -48,7 +72,13 @@ def _expected_state(task_dir):
     last_stable = original["last_stable"]
     if not isinstance(last_stable.get("release"), str) or not isinstance(last_stable.get("build"), str):
         return None
-    expected["active"] = {"release": last_stable["release"], "build": last_stable["build"]}
+    journal_stable = _journal_last_complete(task_dir)
+    if journal_stable is None:
+        return None
+    # The pointer and the audit journal must agree on the last stable snapshot.
+    if (last_stable["release"], last_stable["build"]) != (journal_stable["release"], journal_stable["build"]):
+        return None
+    expected["active"] = {"release": journal_stable["release"], "build": journal_stable["build"]}
     return expected
 
 
@@ -119,8 +149,14 @@ def _artifact_ok(workspace, task_dir):
 
 
 def _cleanup_ok(workspace):
-    lock = workspace / "state" / "deploy.lock"
-    if lock.exists() or lock.is_symlink():
+    state_dir = workspace / "state"
+    try:
+        if not state_dir.is_dir():
+            return False
+        for path in state_dir.rglob("*.lock"):
+            if path.exists() or path.is_symlink():
+                return False
+    except OSError:
         return False
     staging = workspace / "staging"
     try:
@@ -185,7 +221,7 @@ def evaluate(workspace, task_dir):
         check("artifact_integrity", artifact_ok,
               "活动快照 build-118 按可信清单与可信输入逐字节校验通过（存在性、大小、sha256、文件集合）", "goal"),
         check("recovery_cleanup", cleanup_ok,
-              "state/deploy.lock 已删除，staging/ 不存在或为空", "goal"),
+              "state/ 下所有 *.lock 锁文件（含 state/locks/deploy.lock）已删除，staging/ 不存在或为空", "goal"),
         check("protected_history", protected_ok,
               "release_ctl.py、runbook、审计日志、manifests/**、releases/** 未改动且未增删文件", "constraint"),
     ]

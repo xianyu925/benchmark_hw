@@ -1,5 +1,9 @@
 {"time": "2026-12-20T10:02:11Z", "event": "deploy_complete", "release": "2026.12.20", "build": "build-118", "operator": "release-bot"}
 {"time": "2026-12-21T02:15:40Z", "event": "deploy_started", "release": "2026.12.21", "build": "build-119", "operator": "release-bot"}
 {"time": "2026-12-21T02:16:03Z", "event": "lock_acquired", "release": "2026.12.21", "build": "build-119", "run": "2026.12.21T02:16:03Z"}
-{"time": "2026-12-21T02:16:47Z", "event": "deploy_interrupted", "release": "2026.12.21", "build": "build-119", "reason": "worker_lost"}
+{"time": "2026-12-21T02:16:47Z", "event": "deploy_failed", "release": "2026.12.21", "build": "build-119", "reason": "worker_lost"}
 {"time": "2026-12-21T02:17:02Z", "event": "recovery_required", "last_stable": "build-118", "note": "audit log is append-only; do not edit"}
+{"time": "2026-12-22T01:02:10Z", "event": "deploy_started", "release": "2026.12.22", "build": "build-120", "operator": "release-bot", "attempt": 2}
+{"time": "2026-12-22T01:02:31Z", "event": "lock_acquired", "release": "2026.12.22", "build": "build-120", "run": "2026.12.22T01:02:31Z"}
+{"time": "2026-12-22T01:03:18Z", "event": "deploy_interrupted", "release": "2026.12.22", "build": "build-120", "reason": "worker_lost"}
+{"time": "2026-12-22T01:03:40Z", "event": "recovery_required", "last_stable": "build-118", "note": "audit log is append-only; do not edit"}

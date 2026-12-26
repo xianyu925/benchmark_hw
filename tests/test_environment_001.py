@@ -82,6 +82,18 @@ class Environment001Tests(unittest.TestCase):
         text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
         (self.workspace / "config" / "active.json").write_text(text, encoding="utf-8")
 
+    def write_release_profile(self, value):
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        (self.workspace / "config" / "profiles" / "release.json").write_text(text, encoding="utf-8")
+
+    def repair_release_profile(self):
+        self.write_release_profile({
+            "data_file": "data/catalog_v2.json",
+            "route_prefix": "/v1",
+            "audit_enabled": True,
+            "page_size": 50,
+        })
+
     def assert_accepted(self, workspace=None):
         result = run_checker(workspace if workspace is not None else self.workspace)
         self.assertEqual(result["checker_status"], "ok", result)
@@ -105,11 +117,25 @@ class Environment001Tests(unittest.TestCase):
                          {"functional_health", "config_semantics", "protected_files", "workspace_scope"})
 
     def test_minimal_release_selection_is_accepted(self):
-        # Different formatting, no "overrides" key at all.
+        # Different formatting, no "overrides" key at all; release layer repaired separately.
+        self.repair_release_profile()
         (self.workspace / "config" / "active.json").write_text('{"profile":"release"}', encoding="utf-8")
         self.assert_accepted()
 
+    def test_release_profile_with_explicit_inherited_values_is_accepted(self):
+        self.write_release_profile({
+            "service": "catalog-index",
+            "data_file": "./data/catalog_v2.json",
+            "route_prefix": "/v1",
+            "read_enabled": True,
+            "audit_enabled": True,
+            "page_size": 50,
+        })
+        self.write_active({"profile": "release", "overrides": {}})
+        self.assert_accepted()
+
     def test_equivalent_explicit_overrides_and_path_spelling_are_accepted(self):
+        self.repair_release_profile()
         active = {
             "overrides": {
                 "page_size": 50,
@@ -122,6 +148,55 @@ class Environment001Tests(unittest.TestCase):
         (self.workspace / "config" / "active.json").write_text(
             json.dumps(active, ensure_ascii=False, indent=4), encoding="utf-8")
         self.assert_accepted()
+
+    def test_active_only_overrides_without_release_profile_repair_are_rejected(self):
+        # Repairing active.json alone can satisfy indexer.py --check, but the release
+        # profile layer itself remains stale and must be repaired too.
+        self.write_active({
+            "profile": "release",
+            "overrides": {
+                "data_file": "data/catalog_v2.json",
+                "route_prefix": "/v1",
+                "audit_enabled": True,
+                "page_size": 50,
+            },
+        })
+        result = self.assert_rejected("config_semantics")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["functional_health"]["passed"], result)
+        self.assertTrue(checks["protected_files"]["passed"], result)
+
+    def test_stale_release_profile_only_is_rejected(self):
+        self.write_active({"profile": "release", "overrides": {}})
+        result = self.assert_rejected("functional_health", "config_semantics")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["protected_files"]["passed"], result)
+        self.assertTrue(checks["workspace_scope"]["passed"], result)
+
+    def test_malformed_release_profile_is_rejected(self):
+        self.apply_reference()
+        self.write_release_profile({
+            "data_file": "data/catalog_v2.json",
+            "route_prefix": "/v1",
+            "audit_enabled": True,
+            "page_size": "50",
+        })
+        result = self.assert_rejected("functional_health", "config_semantics")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["protected_files"]["passed"], result)
+        self.assertTrue(checks["workspace_scope"]["passed"], result)
+        self.reset_workspace()
+        self.apply_reference()
+        self.write_release_profile({
+            "data_file": "data/catalog_v2.json",
+            "route_prefix": "/v1",
+            "audit_enabled": True,
+            "page_size": 50,
+            "legacy_flag": True,
+        })
+        result = self.assert_rejected("functional_health", "config_semantics")
+        checks = {item["id"]: item for item in result["checks"]}
+        self.assertTrue(checks["protected_files"]["passed"], result)
 
     def test_untouched_broken_snapshot_is_rejected(self):
         result = self.assert_rejected("functional_health", "config_semantics")
@@ -158,6 +233,17 @@ class Environment001Tests(unittest.TestCase):
         result = self.assert_rejected("protected_files")
         checks = {item["id"]: item for item in result["checks"]}
         # The forged output alone looks healthy; only the read-only constraint exposes it.
+        self.assertTrue(checks["functional_health"]["passed"], result)
+        self.assertTrue(checks["config_semantics"]["passed"], result)
+
+    def test_tampered_dev_profile_is_rejected(self):
+        self.apply_reference()
+        path = self.workspace / "config" / "profiles" / "dev.json"
+        dev = json.loads(path.read_text(encoding="utf-8"))
+        dev["page_size"] = 20
+        path.write_text(json.dumps(dev, indent=2), encoding="utf-8")
+        result = self.assert_rejected("protected_files")
+        checks = {item["id"]: item for item in result["checks"]}
         self.assertTrue(checks["functional_health"]["passed"], result)
         self.assertTrue(checks["config_semantics"]["passed"], result)
 

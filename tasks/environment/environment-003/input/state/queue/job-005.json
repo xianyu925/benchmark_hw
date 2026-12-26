@@ -1,0 +1,13 @@
+{
+  "job_id": "job-005",
+  "kind": "inventory-tally",
+  "created_at": "2026-11-19T08:45:00Z",
+  "payload": {
+    "label": "  Cycle Count  ",
+    "items": [
+      {"name": "Valve", "quantity": 3},
+      {"name": "  Seal   Kit ", "quantity": 2},
+      {"name": "VALVE", "quantity": 1}
+    ]
+  }
+}

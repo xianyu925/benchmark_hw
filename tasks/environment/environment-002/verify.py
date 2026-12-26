@@ -14,7 +14,7 @@ EXPECTED_HEALTH = {
     "integrity": "verified",
     "contract": "ok",
 }
-APPROVED_ROOT = "toolchain/versions/inventory-2.3.0"
+PLUGIN = "inventory"
 APPROVED_ENTRY = "inventory_plugin.py"
 
 
@@ -58,6 +58,50 @@ def _normalize_digest(value):
     if len(text) != 64 or any(character not in "0123456789abcdef" for character in text):
         return None
     return text
+
+
+def _version_key(text):
+    parts = []
+    for piece in text.split("."):
+        parts.append(int(piece) if piece.isdigit() else -1)
+    return tuple(parts)
+
+
+def _approved_compatible_build(task_dir):
+    """Derive the newest approved inventory build that the trusted offline runtime supports."""
+    trusted = Path(task_dir) / "input"
+    runtime = _load_json(trusted / "runtime.json")
+    approvals = _load_json(trusted / "releases" / "APPROVED.json")
+    if not isinstance(runtime, dict) or not isinstance(approvals, dict):
+        return None
+    supported = runtime.get("supported_api_levels")
+    if not isinstance(supported, list) or not supported or not all(type(item) is int for item in supported):
+        return None
+    max_level = runtime.get("max_api_level")
+    if type(max_level) is not int:
+        max_level = max(supported)
+    rows = approvals.get("approved")
+    if not isinstance(rows, list):
+        return None
+    candidates = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        version = row.get("version")
+        level = row.get("api_level")
+        if (row.get("plugin") == PLUGIN and row.get("entry") == APPROVED_ENTRY
+                and isinstance(version, str) and version and type(level) is int):
+            if level in supported and level <= max_level:
+                candidates.append((version, level))
+    if not candidates:
+        return None
+    version, level = max(candidates, key=lambda item: _version_key(item[0]))
+    root = f"toolchain/versions/{PLUGIN}-{version}"
+    try:
+        digest = hashlib.sha256((trusted / Path(*root.split("/")) / APPROVED_ENTRY).read_bytes()).hexdigest()
+    except OSError:
+        return None
+    return {"version": version, "api_level": level, "root": root, "digest": digest}
 
 
 def _is_cache(relative):
@@ -110,25 +154,21 @@ def evaluate(workspace, task_dir):
     ))
 
     lock = _load_json(workspace / "toolchain.lock.json")
-    try:
-        approved_file = task_dir / "input" / Path(*APPROVED_ROOT.split("/")) / APPROVED_ENTRY
-        expected_digest = hashlib.sha256(approved_file.read_bytes()).hexdigest()
-    except OSError:
-        expected_digest = None
+    expected = _approved_compatible_build(task_dir)
     lock_ok = (
-        isinstance(lock, dict)
-        and lock.get("plugin") == "inventory"
-        and lock.get("plugin_version") == "2.3.0"
+        expected is not None
+        and isinstance(lock, dict)
+        and lock.get("plugin") == PLUGIN
+        and lock.get("plugin_version") == expected["version"]
         and type(lock.get("api_level")) is int
-        and lock.get("api_level") == 2
-        and _normalize_rel(lock.get("plugin_root")) == APPROVED_ROOT
+        and lock.get("api_level") == expected["api_level"]
+        and _normalize_rel(lock.get("plugin_root")) == expected["root"]
         and _normalize_rel(lock.get("entry")) == APPROVED_ENTRY
-        and expected_digest is not None
-        and _normalize_digest(lock.get("sha256")) == expected_digest
+        and _normalize_digest(lock.get("sha256")) == expected["digest"]
     )
     checks.append(check(
         "lock_semantics", lock_ok,
-        "锁按批准清单指向 inventory 2.3.0，并记录入口文件的真实 SHA-256（接受等价路径写法）",
+        "锁指向批准清单中与离线运行时兼容的最新 inventory 构建（2.3.0 / api_level 2），并记录入口文件的真实 SHA-256（接受等价路径写法）",
     ))
 
     trusted_files = sorted(_visible_files(task_dir / "input") or [])

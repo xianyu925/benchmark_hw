@@ -1,0 +1,7 @@
+{
+  "build": "build-120",
+  "release": "2026.12.22",
+  "pid": 5127,
+  "worker": "release-retry-worker-1",
+  "acquired_at": "2026-12-22T01:02:31Z"
+}

@@ -6,6 +6,7 @@ terminated.  No model API or external network is used.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -14,11 +15,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 TASK = ROOT / "tasks" / "environment" / "environment-005"
+CHILD_ENV = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
 
 
 def load_checker():
@@ -49,13 +53,14 @@ class Environment005Tests(unittest.TestCase):
     def run_solver(self, workspace):
         completed = subprocess.run(
             [sys.executable, "-B", str(TASK / "reference" / "solve.py"), str(workspace)],
-            capture_output=True, text=True, encoding="utf-8", timeout=90)
+            capture_output=True, text=True, encoding="utf-8", timeout=90, env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
 
     def run_control(self, workspace):
         return subprocess.run(
             [sys.executable, "-B", str(workspace / "control.py"), "--check"],
-            cwd=str(workspace), capture_output=True, text=True, encoding="utf-8", timeout=60)
+            cwd=str(workspace), capture_output=True, text=True, encoding="utf-8", timeout=60,
+            env=CHILD_ENV)
 
     def evaluate(self, workspace):
         checks = self.checker.evaluate(workspace, TASK)
@@ -95,7 +100,8 @@ class Environment005Tests(unittest.TestCase):
     def run_checker_runner(self, workspace):
         completed = subprocess.run(
             [sys.executable, "-B", "-m", "bench.checker_runner", str(TASK), str(workspace)],
-            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=120)
+            cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", timeout=120,
+            env=CHILD_ENV)
         self.assertEqual(completed.returncode, 0, completed.stderr[-3000:])
         result = json.loads(completed.stdout)
         self.assertIsInstance(result["checks"], list)
@@ -152,6 +158,8 @@ class Environment005Tests(unittest.TestCase):
             "writable": {"read_only": False},
             "audit_disabled": {"audit_enabled": False},
             "changed_port": {"port": 9999},
+            "stale_max_page_size": {"max_page_size": 10},
+            "stale_max_body_bytes": {"max_body_bytes": 65536},
         }
         for name, changes in cases.items():
             with self.subTest(case=name):
@@ -159,6 +167,10 @@ class Environment005Tests(unittest.TestCase):
                 self.update_config(workspace, **changes)
                 status = self.assertRejected(workspace)
                 self.assertFalse(status["service_config"], name)
+                if name == "stale_max_page_size":
+                    self.assertFalse(status["http_limits"], name)
+                if name == "stale_max_body_bytes":
+                    self.assertFalse(status["http_limits"], name)
         for name, corrupt in {
             "extra_key": lambda cfg: cfg.update({"debug": True}),
             "missing_key": lambda cfg: cfg.pop("log_level"),
@@ -188,7 +200,8 @@ class Environment005Tests(unittest.TestCase):
         self.update_config(workspace, cache_enabled=True)
         fake_summary = {
             "status": "ok",
-            "checks": {"config": True, "health": True, "metrics": True, "read_only": True, "audit": True},
+            "checks": {"config": True, "health": True, "metrics": True, "read_only": True,
+                       "audit": True, "pagination": True, "body_limit": True},
             "issues": [],
             "bind_host": "127.0.0.1",
             "api_prefix": "/api/v2",
@@ -199,6 +212,8 @@ class Environment005Tests(unittest.TestCase):
             "read_only": True,
             "audit_enabled": True,
             "cache_enabled": False,
+            "max_page_size": 25,
+            "max_body_bytes": 4096,
         }
         (workspace / "control.py").write_text(
             "import json\nprint(json.dumps(" + repr(fake_summary) + "))\n", encoding="utf-8")
@@ -217,6 +232,7 @@ class Environment005Tests(unittest.TestCase):
         self.assertTrue(status["service_config"])
         self.assertFalse(status["http_health"])
         self.assertFalse(status["http_metrics_read_only"])
+        self.assertFalse(status["http_limits"])
         self.assertFalse(status["protected_files"])
         self.assertFalse(status["control_check"])
 

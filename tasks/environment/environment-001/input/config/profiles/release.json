@@ -1,6 +1,6 @@
 {
-  "data_file": "data/catalog_v2.json",
-  "route_prefix": "/v1",
-  "audit_enabled": true,
-  "page_size": 50
+  "data_file": "data/catalog_v1.json",
+  "route_prefix": "/v0",
+  "audit_enabled": false,
+  "page_size": 30
 }

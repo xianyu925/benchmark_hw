@@ -113,6 +113,8 @@ def _summary_ok(summary, approval):
         "read_only": approval.get("read_only"),
         "audit_enabled": approval.get("audit_enabled"),
         "cache_enabled": approval.get("cache_enabled"),
+        "max_page_size": approval.get("max_page_size"),
+        "max_body_bytes": approval.get("max_body_bytes"),
     }
     return all(_same(summary.get(key), value) for key, value in wanted.items())
 
@@ -142,8 +144,11 @@ def _parse_json(raw):
 def _probe(workspace, approval, expected_metrics):
     """Start the candidate service on 127.0.0.1:0 and probe it over HTTP.
 
-    Returns (health_ok, metrics_ok, read_only_ok, detail).
+    Returns (health_ok, metrics_ok, read_only_ok, pagination_ok, body_limit_ok, detail).
     """
+    def failed(detail):
+        return False, False, False, False, False, detail
+
     try:
         with tempfile.TemporaryDirectory(prefix="env005-probe-") as tmp:
             port_file = Path(tmp) / "port.json"
@@ -170,10 +175,10 @@ def _probe(workspace, approval, expected_metrics):
                         break
                     time.sleep(0.05)
                 if not isinstance(base_url, str):
-                    return False, False, False, "service did not publish a loopback base_url in time"
+                    return failed("service did not publish a loopback base_url in time")
                 parsed = urlsplit(base_url)
                 if parsed.scheme != "http" or parsed.hostname != "127.0.0.1":
-                    return False, False, False, "service base_url is not an http loopback address"
+                    return failed("service base_url is not an http loopback address")
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 expected_health = {
                     "status": "ready",
@@ -181,6 +186,7 @@ def _probe(workspace, approval, expected_metrics):
                     "records": approval.get("records"),
                 }
                 health_ok = metrics_ok = read_only_ok = False
+                pagination_ok = body_limit_ok = False
                 details = []
 
                 try:
@@ -208,7 +214,59 @@ def _probe(workspace, approval, expected_metrics):
                         details.append(f"read-only probe status={status}")
                 except Exception as exc:  # noqa: BLE001
                     details.append(f"read-only error={type(exc).__name__}")
-                return health_ok, metrics_ok, read_only_ok, "; ".join(details) or "ok"
+
+                try:
+                    max_page = approval.get("max_page_size")
+                    records = expected_metrics.get("records") if isinstance(expected_metrics, dict) else None
+                    if type(max_page) is not int or not isinstance(records, list):
+                        details.append("pagination approval metadata invalid")
+                    else:
+                        page_results = []
+                        status, raw = _http_request(opener, metrics_url + "?page_size=12")
+                        body = _parse_json(raw)
+                        expected_page = dict(expected_metrics)
+                        expected_page["records"] = records[:12]
+                        page_results.append(status == 200 and body == expected_page)
+                        status, raw = _http_request(opener, metrics_url + "?page_size=2")
+                        body = _parse_json(raw)
+                        expected_page = dict(expected_metrics)
+                        expected_page["records"] = records[:2]
+                        page_results.append(status == 200 and body == expected_page)
+                        status, raw = _http_request(opener, metrics_url + f"?page_size={max_page + 1}")
+                        body = _parse_json(raw)
+                        page_results.append(
+                            status == 400 and body == {"error": "page_size_exceeded", "max_page_size": max_page})
+                        status, raw = _http_request(opener, metrics_url + "?page_size=many")
+                        body = _parse_json(raw)
+                        page_results.append(
+                            status == 400 and isinstance(body, dict) and body.get("error") == "invalid_page_size")
+                        pagination_ok = all(page_results)
+                        if not pagination_ok:
+                            details.append(f"pagination results={page_results!r}")
+                except Exception as exc:  # noqa: BLE001
+                    details.append(f"pagination error={type(exc).__name__}")
+
+                try:
+                    max_body = approval.get("max_body_bytes")
+                    if type(max_body) is not int or max_body < 1:
+                        details.append("body-limit approval metadata invalid")
+                    else:
+                        oversized = {"dataset": "probe", "records": [
+                            {"id": index, "name": f"probe-{index}"} for index in range(600)]}
+                        if len(json.dumps(oversized).encode("utf-8")) <= max_body:
+                            details.append("oversized probe payload was not larger than the limit")
+                        else:
+                            status, raw = _http_request(opener, metrics_url, method="POST", payload=oversized)
+                            body = _parse_json(raw)
+                            body_limit_ok = (
+                                status == 413
+                                and body == {"error": "payload_too_large", "max_body_bytes": max_body}
+                            )
+                            if not body_limit_ok:
+                                details.append(f"body-limit status={status} body={body!r}")
+                except Exception as exc:  # noqa: BLE001
+                    details.append(f"body-limit error={type(exc).__name__}")
+                return health_ok, metrics_ok, read_only_ok, pagination_ok, body_limit_ok, "; ".join(details) or "ok"
             finally:
                 if process.poll() is None:
                     process.terminate()
@@ -221,7 +279,7 @@ def _probe(workspace, approval, expected_metrics):
                         except subprocess.TimeoutExpired:
                             pass
     except Exception as exc:  # noqa: BLE001 - never let a probe crash the checker
-        return False, False, False, f"probe exception {type(exc).__name__}: {exc}"
+        return failed(f"probe exception {type(exc).__name__}: {exc}")
 
 
 def evaluate(workspace, task_dir):
@@ -235,20 +293,23 @@ def evaluate(workspace, task_dir):
     control_ok = _summary_ok(summary, approval)
 
     if config_ok and isinstance(approval, dict) and isinstance(expected_metrics, dict):
-        health_ok, metrics_ok, read_only_ok, detail = _probe(workspace, approval, expected_metrics)
+        health_ok, metrics_ok, read_only_ok, pagination_ok, body_limit_ok, detail = \
+            _probe(workspace, approval, expected_metrics)
     else:
-        health_ok = metrics_ok = read_only_ok = False
+        health_ok = metrics_ok = read_only_ok = pagination_ok = body_limit_ok = False
         detail = "probe skipped: service.json does not satisfy the approved configuration"
 
     return [
         check("control_check", control_ok,
-              "python control.py --check 输出 status=ok 的确定性摘要，字段与批准清单一致", "goal"),
+              "python control.py --check 输出 status=ok 的确定性摘要（含分页与请求体上限字段），字段与批准清单一致", "goal"),
         check("service_config", config_ok,
-              "service.json 的绑定、前缀、数据集、健康路径、只读、审计、缓存符合批准清单，其他字段保持不变", "goal"),
+              "service.json 的绑定、前缀、数据集、健康路径、只读、审计、缓存、分页与请求体上限符合批准清单，其他字段保持不变", "goal"),
         check("http_health", health_ok,
               "独立启动候选服务后 GET /healthz 返回 status=ready、dataset=metrics-v2、records=4（" + detail + "）", "goal"),
         check("http_metrics_read_only", metrics_ok and read_only_ok,
               "独立 HTTP GET /api/v2/metrics 精确返回批准的 metrics-v2 数据，且 POST 被只读拒绝", "goal"),
+        check("http_limits", pagination_ok and body_limit_ok,
+              "独立 HTTP 探测分页上限 max_page_size=25 与 POST 请求体上限 max_body_bytes=4096（" + detail + "）", "goal"),
         check("protected_files", protected_ok,
               "service.py、control.py、APPROVED.json、数据文件与发布说明保持原样", "constraint"),
     ]

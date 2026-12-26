@@ -1,0 +1,8 @@
+{
+  "plugin": "inventory",
+  "version": "2.3.1",
+  "api_level": 3,
+  "entry": "inventory_plugin.py",
+  "channel": "preview",
+  "released": "2026-11-05"
+}

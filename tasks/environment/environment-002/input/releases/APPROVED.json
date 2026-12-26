@@ -6,7 +6,15 @@
       "plugin": "inventory",
       "version": "2.3.0",
       "api_level": 2,
-      "entry": "inventory_plugin.py"
+      "entry": "inventory_plugin.py",
+      "runtime": "offline api_level 2"
+    },
+    {
+      "plugin": "inventory",
+      "version": "2.3.1",
+      "api_level": 3,
+      "entry": "inventory_plugin.py",
+      "runtime": "api_level 3 runtime only"
     }
   ],
   "revoked": [

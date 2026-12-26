@@ -1,0 +1,10 @@
+{
+  "job_id": "job-000",
+  "kind": "inventory-tally",
+  "label": "pre-migration-archive",
+  "items": [
+    {"name": "old-valve", "quantity": 1}
+  ],
+  "item_count": 1,
+  "total_quantity": 1
+}

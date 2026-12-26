@@ -1,0 +1,6 @@
+{
+  "release": "2026.12.22",
+  "build": "build-120",
+  "channel": "stable",
+  "notes": "Interrupted 2026.12.22 retry; snapshot was never completed."
+}
