@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-007",
   "category": "code",
-  "title": "快照一致的自包含游标分页查询",
+  "title": "快照一致的双向游标分页、精确页元数据与大规模全量校验",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -10,9 +10,14 @@
   "capabilities": [
     "stable_total_ordering",
     "keyset_pagination",
+    "bidirectional_pagination",
+    "page_metadata",
     "snapshot_consistent_pagination",
     "self_contained_opaque_cursor",
     "tamper_detection",
-    "property_testing"
+    "property_testing",
+    "range_filters",
+    "status_in_filter_normalization",
+    "scalable_snapshot_cursor"
   ]
 }

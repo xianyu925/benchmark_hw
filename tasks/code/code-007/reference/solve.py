@@ -1,16 +1,17 @@
-"""Reference repair for code-007: snapshot-consistent self-contained pagination."""
+"""Reference repair for code-007: snapshot-consistent bidirectional scalable pagination."""
 import sys
 from pathlib import Path
 
-CURSOR = r'''"""Self-contained, integrity-checked snapshot cursor for code-007."""
+CURSOR = r'''"""Self-contained, integrity-checked, pre-compressed snapshot cursor for code-007."""
 import base64
 import hashlib
 import hmac
 import json
 import zlib
 
-_SECRET = b"verifyflow-code-007-snapshot-cursor-v2"
-_VERSION = 2
+_SECRET = b"verifyflow-code-007-snapshot-cursor-v4"
+_VERSION = 4
+_PREFIX = b"VC4\x00"
 _TAG_BYTES = 16
 
 
@@ -18,14 +19,23 @@ class CursorFormatError(Exception):
     pass
 
 
-def encode_cursor(document):
-    """Encode a versioned cursor document as URL-safe base64 text."""
-    raw = json.dumps(
-        document, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False
-    ).encode("utf-8")
-    packed = zlib.compress(raw, 9)
-    tag = hmac.new(_SECRET, packed, hashlib.sha256).digest()[:_TAG_BYTES]
-    return base64.urlsafe_b64encode(packed + tag).decode("ascii").rstrip("=")
+def encode_cursor(header, packed_snapshot):
+    """Build a signed cursor from a small header and the already-compressed snapshot.
+
+    Reusing the compressed snapshot bytes avoids re-serialising or re-compressing
+    the whole data set for every page (in either direction).
+    """
+    header_bytes = json.dumps(
+        header, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("ascii")
+    body = (
+        _PREFIX
+        + len(header_bytes).to_bytes(4, "big")
+        + header_bytes
+        + packed_snapshot
+    )
+    tag = hmac.new(_SECRET, body, hashlib.sha256).digest()[:_TAG_BYTES]
+    return base64.urlsafe_b64encode(body + tag).decode("ascii").rstrip("=")
 
 
 def decode_cursor(cursor):
@@ -44,46 +54,80 @@ def decode_cursor(cursor):
         raise
     except Exception as exc:
         raise CursorFormatError("cursor is not valid base64") from exc
-    if len(token) <= _TAG_BYTES:
+    if len(token) <= _TAG_BYTES + len(_PREFIX) + 4:
         raise CursorFormatError("cursor is too short")
-    packed, tag = token[:-_TAG_BYTES], token[-_TAG_BYTES:]
-    expected = hmac.new(_SECRET, packed, hashlib.sha256).digest()[:_TAG_BYTES]
+    body, tag = token[:-_TAG_BYTES], token[-_TAG_BYTES:]
+    expected = hmac.new(_SECRET, body, hashlib.sha256).digest()[:_TAG_BYTES]
     if not hmac.compare_digest(tag, expected):
         raise CursorFormatError("cursor integrity check failed")
+    if not body.startswith(_PREFIX):
+        raise CursorFormatError("unsupported cursor version")
+    offset = len(_PREFIX)
+    header_length = int.from_bytes(body[offset:offset + 4], "big")
+    offset += 4
+    if header_length <= 0 or offset + header_length > len(body):
+        raise CursorFormatError("cursor header length is invalid")
+    header_bytes = body[offset:offset + header_length]
+    packed_snapshot = body[offset + header_length:]
+    try:
+        header = json.loads(header_bytes.decode("ascii"))
+    except Exception as exc:
+        raise CursorFormatError("cursor header is corrupt") from exc
+    if not isinstance(header, dict) or header.get("v") != _VERSION:
+        raise CursorFormatError("unsupported cursor header")
+    return header, packed_snapshot
+
+
+def pack_rows(rows):
+    raw = json.dumps(
+        rows, ensure_ascii=True, separators=(",", ":"), allow_nan=False
+    ).encode("ascii")
+    return zlib.compress(raw, 6)
+
+
+def unpack_rows(packed_snapshot):
     try:
         decompressor = zlib.decompressobj()
-        raw = decompressor.decompress(packed) + decompressor.flush()
+        raw = decompressor.decompress(packed_snapshot) + decompressor.flush()
         if not decompressor.eof or decompressor.unused_data or decompressor.unconsumed_tail:
-            raise CursorFormatError("cursor payload has trailing data")
-        document = json.loads(raw.decode("utf-8"))
+            raise CursorFormatError("cursor snapshot has trailing data")
+        rows = json.loads(raw.decode("ascii"))
     except CursorFormatError:
         raise
     except Exception as exc:
-        raise CursorFormatError("cursor payload is corrupt") from exc
-    if not isinstance(document, dict) or document.get("v") != _VERSION:
-        raise CursorFormatError("unsupported cursor payload")
-    return document
+        raise CursorFormatError("cursor snapshot is corrupt") from exc
+    if not isinstance(rows, list):
+        raise CursorFormatError("cursor snapshot is not a list")
+    return rows
 '''
 
-QUERY = r'''"""Snapshot-consistent filtered pagination.
+QUERY = r'''"""Snapshot-consistent filtered pagination with bidirectional scalable cursors.
 
-The first call (no cursor) freezes a deep copy of the validated rows and
-embeds that whole snapshot in the cursor.  Later calls still validate the
-current rows argument, but every page and every ordering decision comes from
-the snapshot inside the cursor.
+The first call validates every input, freezes the ordered matching rows and
+packs them once.  Later calls validate the current rows argument completely,
+then answer purely from the pre-compressed snapshot carried in the cursor.
+A cursor encodes the 0-based start position of one page; the same format is
+used for both next_cursor and prev_cursor, so either can navigate to its page.
 """
 import copy
+import hashlib
 import json
 import math
 from functools import cmp_to_key
 
-from cursor import CursorFormatError, decode_cursor, encode_cursor
+from cursor import CursorFormatError, decode_cursor, encode_cursor, pack_rows, unpack_rows
 
 _REQUEST_KEYS = {"filters", "sort", "page_size", "cursor"}
-_FILTER_KEYS = {"status", "min_score"}
+_FILTER_KEYS = {"status", "status_not", "status_in", "min_score", "max_score"}
 _SORT_FIELDS = {"score", "created_at", "id"}
 _DIRECTIONS = {"asc", "desc"}
 _REQUIRED_ROW_FIELDS = ("id", "status", "score", "created_at")
+# Content-addressed cache of already-decoded snapshot pages.  This is only a
+# speed optimisation: every cursor is still fully self-contained and decoding
+# works without it (e.g. in a brand-new process).  Cached snapshots always
+# come from cursor bytes, never from caller-owned rows.
+_ORDERED_CACHE = {}
+_ORDERED_CACHE_LIMIT = 4
 
 
 class QueryError(Exception):
@@ -91,70 +135,102 @@ class QueryError(Exception):
 
 
 def _is_nonempty_string(value):
-    return isinstance(value, str) and value != ""
+    return type(value) is str and value != ""
 
 
-def _check_json_value(value, seen):
-    """Reject anything that is not a finite, acyclic, plain JSON value."""
+def _ordered_from_cursor(packed):
+    key = hashlib.blake2b(packed, digest_size=16).digest()
+    cached = _ORDERED_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ordered = unpack_rows(packed)
+    if len(_ORDERED_CACHE) >= _ORDERED_CACHE_LIMIT:
+        _ORDERED_CACHE.pop(next(iter(_ORDERED_CACHE)))
+    _ORDERED_CACHE[key] = ordered
+    return ordered
+
+
+def _check_json_value(value, active):
+    """Reject anything that is not a finite, acyclic, plain JSON value.
+
+    The common container types are handled directly in tight loops so large
+    row sets validate quickly; only containers recurse.
+    """
     kind = type(value)
-    if value is None or kind is str or kind is bool or kind is int:
-        return
-    if kind is float:
-        if not math.isfinite(value):
-            raise QueryError("rows must contain only finite JSON numbers")
-        return
-    if kind is list:
-        marker = id(value)
-        if marker in seen:
-            raise QueryError("rows must not contain cyclic values")
-        seen.add(marker)
-        try:
-            for item in value:
-                _check_json_value(item, seen)
-        finally:
-            seen.discard(marker)
-        return
     if kind is dict:
         marker = id(value)
-        if marker in seen:
+        if marker in active:
             raise QueryError("rows must not contain cyclic values")
-        seen.add(marker)
+        active.add(marker)
         try:
             for key, item in value.items():
                 if type(key) is not str:
                     raise QueryError("JSON object keys must be strings")
-                _check_json_value(item, seen)
+                item_kind = type(item)
+                if item_kind is dict or item_kind is list:
+                    _check_json_value(item, active)
+                elif item_kind is int or item_kind is str or item is None \
+                        or item_kind is bool:
+                    continue
+                elif item_kind is float:
+                    if not math.isfinite(item):
+                        raise QueryError("rows must contain only finite JSON numbers")
+                else:
+                    raise QueryError("rows must contain only JSON-compatible values")
         finally:
-            seen.discard(marker)
+            active.discard(marker)
+        return
+    if kind is list:
+        marker = id(value)
+        if marker in active:
+            raise QueryError("rows must not contain cyclic values")
+        active.add(marker)
+        try:
+            for item in value:
+                item_kind = type(item)
+                if item_kind is dict or item_kind is list:
+                    _check_json_value(item, active)
+                elif item_kind is int or item_kind is str or item is None \
+                        or item_kind is bool:
+                    continue
+                elif item_kind is float:
+                    if not math.isfinite(item):
+                        raise QueryError("rows must contain only finite JSON numbers")
+                else:
+                    raise QueryError("rows must contain only JSON-compatible values")
+        finally:
+            active.discard(marker)
         return
     raise QueryError("rows must contain only JSON-compatible values")
 
 
 def _validate_rows(rows):
-    if not isinstance(rows, list):
+    if type(rows) is not list:
         raise QueryError("rows must be a list")
     seen_ids = set()
     created_kind = None
     for row in rows:
-        if not isinstance(row, dict):
+        if type(row) is not dict:
             raise QueryError("every row must be a dict")
-        for key in _REQUIRED_ROW_FIELDS:
-            if key not in row:
-                raise QueryError("missing required row field: " + key)
-        row_id = row["id"]
-        if not _is_nonempty_string(row_id):
+        try:
+            row_id = row["id"]
+            status = row["status"]
+            score = row["score"]
+            created_at = row["created_at"]
+        except KeyError as exc:
+            raise QueryError("missing required row field: " + str(exc.args[0])) from exc
+        if type(row_id) is not str or row_id == "":
             raise QueryError("id must be a nonempty string")
         if row_id in seen_ids:
             raise QueryError("id must be unique")
         seen_ids.add(row_id)
-        if not _is_nonempty_string(row["status"]):
+        if type(status) is not str or status == "":
             raise QueryError("status must be a nonempty string")
-        if type(row["score"]) is not int:
+        if type(score) is not int:
             raise QueryError("score must be an integer")
-        created_at = row["created_at"]
         if type(created_at) is int:
             kind = "int"
-        elif _is_nonempty_string(created_at):
+        elif type(created_at) is str and created_at != "":
             kind = "str"
         else:
             raise QueryError("created_at must be an integer or a nonempty string")
@@ -162,10 +238,23 @@ def _validate_rows(rows):
             created_kind = kind
         elif created_kind != kind:
             raise QueryError("created_at types must be homogeneous")
-        try:
-            _check_json_value(row, set())
-        except RecursionError as exc:
-            raise QueryError("rows are nested too deeply") from exc
+        for key, item in row.items():
+            if type(key) is not str:
+                raise QueryError("JSON object keys must be strings")
+            item_kind = type(item)
+            if item_kind is int or item_kind is str or item is None or item_kind is bool:
+                continue
+            if item_kind is float:
+                if not math.isfinite(item):
+                    raise QueryError("rows must contain only finite JSON numbers")
+                continue
+            if item_kind is dict or item_kind is list:
+                try:
+                    _check_json_value(item, set())
+                except RecursionError as exc:
+                    raise QueryError("rows are nested too deeply") from exc
+                continue
+            raise QueryError("rows must contain only JSON-compatible values")
     return created_kind
 
 
@@ -180,11 +269,26 @@ def _normalise_filters(raw_filters):
         if not _is_nonempty_string(status):
             raise QueryError("filters.status must be a nonempty string")
         filters["status"] = status
-    if "min_score" in raw_filters:
-        min_score = raw_filters["min_score"]
-        if type(min_score) is not int:
-            raise QueryError("filters.min_score must be an integer")
-        filters["min_score"] = min_score
+    if "status_not" in raw_filters:
+        status_not = raw_filters["status_not"]
+        if not _is_nonempty_string(status_not):
+            raise QueryError("filters.status_not must be a nonempty string")
+        filters["status_not"] = status_not
+    if "status_in" in raw_filters:
+        values = raw_filters["status_in"]
+        if not isinstance(values, list) or not 1 <= len(values) <= 10:
+            raise QueryError("filters.status_in must be a list of 1 to 10 nonempty strings")
+        for value in values:
+            if not _is_nonempty_string(value):
+                raise QueryError("filters.status_in entries must be nonempty strings")
+        # Order and duplicates are normalised away for cursor binding.
+        filters["status_in"] = sorted(set(values))
+    for key in ("min_score", "max_score"):
+        if key in raw_filters:
+            bound = raw_filters[key]
+            if type(bound) is not int:
+                raise QueryError("filters." + key + " must be an integer")
+            filters[key] = bound
     return filters
 
 
@@ -236,25 +340,35 @@ def _compare(left, right, specs):
 
 
 def _ordered(snapshot, filters, specs):
+    status = filters.get("status")
+    status_not = filters.get("status_not")
+    status_in = filters.get("status_in")
+    min_score = filters.get("min_score")
+    max_score = filters.get("max_score")
     selected = []
     for row in snapshot:
-        if "status" in filters and row["status"] != filters["status"]:
+        if status is not None and row["status"] != status:
             continue
-        if "min_score" in filters and row["score"] < filters["min_score"]:
+        if status_not is not None and row["status"] == status_not:
+            continue
+        if status_in is not None and row["status"] not in status_in:
+            continue
+        if min_score is not None and row["score"] < min_score:
+            continue
+        if max_score is not None and row["score"] > max_score:
             continue
         selected.append(row)
     selected.sort(key=cmp_to_key(lambda left, right: _compare(left, right, specs)))
     return selected
 
 
-def _cursor_payload(filters, pairs, page_size, position, snapshot):
+def _cursor_header(filters, pairs, page_size, position):
     return {
-        "v": 2,
+        "v": 4,
         "filters": filters,
         "sort": [[field, direction] for field, direction in pairs],
         "page_size": page_size,
         "position": position,
-        "rows": snapshot,
     }
 
 
@@ -266,45 +380,67 @@ def paginate(rows, request):
         specs.append(("id", "asc"))
 
     if cursor is None:
-        # The snapshot is a full deep copy, so later in-place edits of the
-        # caller's list, records, or nested values cannot reach it.
-        snapshot = copy.deepcopy(rows)
+        ordered = _ordered(rows, filters, specs)
+        packed = pack_rows(ordered)
         position = 0
+        first_call = True
     else:
+        first_call = False
         try:
-            payload = decode_cursor(cursor)
+            header, packed = decode_cursor(cursor)
         except CursorFormatError as exc:
             raise QueryError("invalid cursor") from exc
-        if not isinstance(payload, dict) or payload.get("v") != 2:
-            raise QueryError("invalid cursor payload")
-        if payload.get("filters") != filters:
+        if header.get("filters") != filters:
             raise QueryError("cursor filters do not match this query")
         expected_sort = [[field, direction] for field, direction in pairs]
-        if payload.get("sort") != expected_sort:
+        if header.get("sort") != expected_sort:
             raise QueryError("cursor sort does not match this query")
-        if type(payload.get("page_size")) is not int or payload.get("page_size") != page_size:
+        if type(header.get("page_size")) is not int or header.get("page_size") != page_size:
             raise QueryError("cursor page_size does not match this query")
-        position = payload.get("position")
-        if type(position) is not int:
+        position = header.get("position")
+        if type(position) is not int or position < 0 or position % page_size != 0:
             raise QueryError("cursor position is malformed")
-        snapshot = payload.get("rows")
         try:
-            _validate_rows(snapshot)
-        except QueryError as exc:
-            raise QueryError("cursor snapshot is invalid") from exc
+            ordered = _ordered_from_cursor(packed)
+        except CursorFormatError as exc:
+            raise QueryError("invalid cursor snapshot") from exc
+        if position >= len(ordered):
+            raise QueryError("cursor position is out of range")
 
-    ordered = _ordered(snapshot, filters, specs)
-    if cursor is not None and not 0 <= position < len(ordered):
-        raise QueryError("cursor position is invalid")
+    total = len(ordered)
+    if total == 0:
+        return {
+            "items": [],
+            "next_cursor": None,
+            "prev_cursor": None,
+            "total_items": 0,
+            "total_pages": 0,
+            "page_number": 0,
+        }
 
+    total_pages = (total + page_size - 1) // page_size
+    page_number = position // page_size + 1
     page = ordered[position:position + page_size]
-    next_cursor = None
     following = position + page_size
-    if following < len(ordered):
+    next_cursor = None
+    if following < total:
         next_cursor = encode_cursor(
-            _cursor_payload(filters, pairs, page_size, following, snapshot)
+            _cursor_header(filters, pairs, page_size, following), packed
         )
-    return {"items": [copy.deepcopy(row) for row in page], "next_cursor": next_cursor}
+    prev_cursor = None
+    if position > 0:
+        prev_cursor = encode_cursor(
+            _cursor_header(filters, pairs, page_size, position - page_size), packed
+        )
+    items = [copy.deepcopy(row) for row in page]
+    return {
+        "items": items,
+        "next_cursor": next_cursor,
+        "prev_cursor": prev_cursor,
+        "total_items": total,
+        "total_pages": total_pages,
+        "page_number": page_number,
+    }
 '''
 
 

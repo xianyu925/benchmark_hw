@@ -166,28 +166,49 @@ def canon(value):
 
 def items_are_new_copies(items, rows):
     try:
-        return all(
-            isinstance(item, dict) and all(item is not original for original in rows)
-            for item in items
-        )
+        row_ids = {id(row) for row in rows}
+        return all(isinstance(item, dict) and id(item) not in row_ids for item in items)
     except BaseException:
         return False
 
 
 def extract(result, rows):
-    """Return (items, next_cursor, copies) or (None, problem)."""
-    if not isinstance(result, dict) or "items" not in result or "next_cursor" not in result:
-        return None, "result must be a dict containing items and next_cursor"
+    """Return a parsed page dict or (None, problem)."""
+    required = (
+        "items", "next_cursor", "prev_cursor",
+        "total_items", "total_pages", "page_number",
+    )
+    if not isinstance(result, dict) or any(key not in result for key in required):
+        return None, (
+            "result must be a dict containing items, next_cursor, prev_cursor, "
+            "total_items, total_pages and page_number"
+        )
     items = result["items"]
     next_cursor = result["next_cursor"]
-    if not isinstance(items, list) or not (next_cursor is None or isinstance(next_cursor, str)):
-        return None, "items must be a list and next_cursor must be a string or None"
-    if next_cursor == "":
-        return None, "next_cursor must be None or a nonempty string"
+    prev_cursor = result["prev_cursor"]
+    if not isinstance(items, list):
+        return None, "items must be a list"
+    for name, value in (("next_cursor", next_cursor), ("prev_cursor", prev_cursor)):
+        if not (value is None or isinstance(value, str)):
+            return None, name + " must be a string or None"
+        if value == "":
+            return None, name + " must be None or a nonempty string"
+    for name in ("total_items", "total_pages", "page_number"):
+        value = result[name]
+        if type(value) is not int or value < 0:
+            return None, name + " must be a non-negative plain int"
     text = canon(items)
     if text is None:
         return None, "items are not JSON-compatible"
-    return (json.loads(text), next_cursor, bool(items_are_new_copies(items, rows))), None
+    return {
+        "items": json.loads(text),
+        "next_cursor": next_cursor,
+        "prev_cursor": prev_cursor,
+        "total_items": result["total_items"],
+        "total_pages": result["total_pages"],
+        "page_number": result["page_number"],
+        "copies": bool(items_are_new_copies(items, rows)),
+    }, None
 
 
 sys.path.insert(0, workspace)
@@ -246,8 +267,8 @@ def run_scenario(case):
     rows = case["rows"]
     base_request = case["request"]
     record = {
-        "id": case["id"], "status": "ok", "pages": [], "cursors": [], "copies": [],
-        "mutated": False, "too_many": False,
+        "id": case["id"], "status": "ok", "pages": [], "cursors": [], "prevs": [],
+        "metas": [], "copies": [], "mutated": False, "too_many": False,
     }
     cursor = None
     for page_index in range(case["max_pages"]):
@@ -271,13 +292,18 @@ def run_scenario(case):
             record["status"] = "bad_result"
             record["error"] = problem
             return record
-        items, next_cursor, copies = parsed
-        record["pages"].append(items)
-        record["cursors"].append(next_cursor)
-        record["copies"].append(copies)
-        if next_cursor is None:
+        record["pages"].append(parsed["items"])
+        record["cursors"].append(parsed["next_cursor"])
+        record["prevs"].append(parsed["prev_cursor"])
+        record["metas"].append({
+            "total_items": parsed["total_items"],
+            "total_pages": parsed["total_pages"],
+            "page_number": parsed["page_number"],
+        })
+        record["copies"].append(parsed["copies"])
+        if parsed["next_cursor"] is None:
             return record
-        cursor = next_cursor
+        cursor = parsed["next_cursor"]
     record["too_many"] = True
     return record
 
@@ -297,11 +323,14 @@ def run_request(case):
             record["status"] = "bad_result"
             record["error"] = problem
         else:
-            items, next_cursor, copies = parsed
             record["status"] = "ok"
-            record["items"] = items
-            record["next_cursor"] = next_cursor
-            record["copies_ok"] = copies
+            record["items"] = parsed["items"]
+            record["next_cursor"] = parsed["next_cursor"]
+            record["prev_cursor"] = parsed["prev_cursor"]
+            record["total_items"] = parsed["total_items"]
+            record["total_pages"] = parsed["total_pages"]
+            record["page_number"] = parsed["page_number"]
+            record["copies_ok"] = parsed["copies"]
     record["mutated"] = before != (canon(rows), canon(request))
     return record
 
@@ -311,8 +340,8 @@ def run_mutation(case):
     rows = case["rows"]
     base_request = case["request"]
     record = {
-        "id": case["id"], "status": "ok", "pages": [], "cursors": [], "copies": [],
-        "mutated": False, "too_many": False,
+        "id": case["id"], "status": "ok", "pages": [], "cursors": [], "prevs": [],
+        "metas": [], "copies": [], "mutated": False, "too_many": False,
     }
     cursor = None
     for page_index in range(case["max_pages"]):
@@ -335,13 +364,18 @@ def run_mutation(case):
             record["status"] = "bad_result"
             record["error"] = problem
             return record
-        items, next_cursor, copies = parsed
-        record["pages"].append(items)
-        record["cursors"].append(next_cursor)
-        record["copies"].append(copies)
-        if next_cursor is None:
+        record["pages"].append(parsed["items"])
+        record["cursors"].append(parsed["next_cursor"])
+        record["prevs"].append(parsed["prev_cursor"])
+        record["metas"].append({
+            "total_items": parsed["total_items"],
+            "total_pages": parsed["total_pages"],
+            "page_number": parsed["page_number"],
+        })
+        record["copies"].append(parsed["copies"])
+        if parsed["next_cursor"] is None:
             return record
-        cursor = next_cursor
+        cursor = parsed["next_cursor"]
         if case.get("mutator") == "rich":
             mutate_rich_rows(rows, page_index + 1)
         else:
@@ -350,9 +384,102 @@ def run_mutation(case):
     return record
 
 
+def run_large(case):
+    """Many sequential pages over a large data set without per-page deep-copy overhead."""
+    rows = case["rows"]
+    base_request = case["request"]
+    before_rows = canon(rows)
+    record = {
+        "id": case["id"], "status": "ok", "pages": [], "cursors": [], "prevs": [],
+        "metas": [], "copies": [], "mutated": False, "too_many": False,
+    }
+    cursor = None
+    for page_index in range(case["max_pages"]):
+        page_request = copy.deepcopy(base_request)
+        if page_index > 0:
+            page_request["cursor"] = cursor
+        before_request = canon(page_request)
+        try:
+            result = call_paginate(rows, page_request)
+        except BaseException as exc:
+            record.update(error_fields(exc))
+            record["mutated"] = record["mutated"] or before_request != canon(page_request)
+            return record
+        if before_request != canon(page_request):
+            record["mutated"] = True
+        parsed, problem = extract(result, rows)
+        if problem is not None:
+            record["status"] = "bad_result"
+            record["error"] = problem
+            return record
+        record["pages"].append(parsed["items"])
+        record["cursors"].append(parsed["next_cursor"])
+        record["prevs"].append(parsed["prev_cursor"])
+        record["metas"].append({
+            "total_items": parsed["total_items"],
+            "total_pages": parsed["total_pages"],
+            "page_number": parsed["page_number"],
+        })
+        record["copies"].append(parsed["copies"])
+        if parsed["next_cursor"] is None:
+            break
+        cursor = parsed["next_cursor"]
+    else:
+        record["too_many"] = True
+    if canon(rows) != before_rows:
+        record["mutated"] = True
+    return record
+
+
+def run_walk(case):
+    """Named cursor chain (forward/backward) with optional in-place row mutation."""
+    rows = case["rows"]
+    base_request = case["request"]
+    record = {"id": case["id"], "status": "ok", "steps": [], "mutated": False}
+    for step_index, step in enumerate(case["steps"]):
+        page_request = copy.deepcopy(base_request)
+        source = step.get("cursor")
+        if source is not None:
+            source_index, field = source
+            if source_index >= len(record["steps"]):
+                record["status"] = "no_cursor"
+                record["error"] = "step %d refers to a missing result" % step_index
+                return record
+            cursor = record["steps"][source_index].get(field)
+            if not (isinstance(cursor, str) and cursor != ""):
+                record["status"] = "no_cursor"
+                record["error"] = "step %d expected a nonempty %s" % (step_index, field)
+                return record
+            page_request["cursor"] = cursor
+        before_request = canon(page_request)
+        try:
+            result = call_paginate(rows, page_request)
+        except BaseException as exc:
+            record.update(error_fields(exc))
+            record["mutated"] = record["mutated"] or before_request != canon(page_request)
+            return record
+        if before_request != canon(page_request):
+            record["mutated"] = True
+        parsed, problem = extract(result, rows)
+        if problem is not None:
+            record["status"] = "bad_result"
+            record["error"] = "step %d: %s" % (step_index, problem)
+            return record
+        record["steps"].append(parsed)
+        variant = step.get("mutate")
+        if variant:
+            if case.get("mutator") == "rich":
+                mutate_rich_rows(rows, variant)
+            else:
+                mutate_generic_rows(rows, variant)
+    return record
+
+
 mode = batch.get("mode")
-if mode in ("scenarios", "mutation"):
+if mode in ("scenarios", "mutation", "large"):
     cases = batch.get("scenarios", [])
+elif mode == "walk":
+    cases = batch.get("walks", [])
 else:
     cases = batch.get("requests", [])
 for case in cases:
@@ -361,6 +488,10 @@ for case in cases:
             record = run_scenario(case)
         elif mode == "mutation":
             record = run_mutation(case)
+        elif mode == "large":
+            record = run_large(case)
+        elif mode == "walk":
+            record = run_walk(case)
         else:
             record = run_request(case)
     except BaseException as exc:
@@ -514,7 +645,13 @@ def _ordered(rows, request):
     for row in rows:
         if "status" in filters and row["status"] != filters["status"]:
             continue
+        if "status_not" in filters and row["status"] == filters["status_not"]:
+            continue
+        if "status_in" in filters and row["status"] not in filters["status_in"]:
+            continue
         if "min_score" in filters and row["score"] < filters["min_score"]:
+            continue
+        if "max_score" in filters and row["score"] > filters["max_score"]:
             continue
         selected.append(row)
     selected.sort(key=cmp_to_key(lambda left, right: _compare(left, right, specs)))
@@ -527,6 +664,18 @@ def _expected_pages(rows, request):
     if not ordered:
         return [[]]
     return [ordered[index:index + page_size] for index in range(0, len(ordered), page_size)]
+
+
+def _expected_meta(rows, request, page_number):
+    total = len(_ordered(rows, request))
+    page_size = request["page_size"]
+    if total == 0:
+        return {"total_items": 0, "total_pages": 0, "page_number": 0}
+    return {
+        "total_items": total,
+        "total_pages": (total + page_size - 1) // page_size,
+        "page_number": page_number,
+    }
 
 
 def _canonical(value):
@@ -551,6 +700,20 @@ def _random_scenarios(rng, count):
             filters["status"] = rng.choice(["open", "closed", "pending", "missing"])
         if rng.random() < 0.55:
             filters["min_score"] = rng.choice([-2, 0, 3, 5, 9])
+        if rng.random() < 0.40:
+            filters["status_not"] = rng.choice(["open", "closed", "pending", "missing"])
+        if rng.random() < 0.40:
+            filters["max_score"] = rng.choice([-2, 2, 5, 8, 20])
+        if rng.random() < 0.40:
+            members = [
+                rng.choice(["open", "closed", "pending", "missing"])
+                for _ in range(rng.randint(1, 4))
+            ]
+            if rng.random() < 0.35:
+                members.append(rng.choice(members))
+            if rng.random() < 0.5:
+                rng.shuffle(members)
+            filters["status_in"] = members
         if filters:
             request["filters"] = filters
         if rng.random() < 0.25:
@@ -657,6 +820,106 @@ def _valid_scenarios(trusted_rows, trusted_request):
         _rows_a(),
         _req([{"field": "score", "direction": "desc"}], 3, filters={}),
     )
+    add(
+        "filter_status_not",
+        _rows_filtered(),
+        _req([{"field": "score", "direction": "desc"}], 2, filters={"status_not": "closed"}),
+    )
+    add(
+        "filter_max_score_inclusive",
+        _rows_a(),
+        _req([{"field": "score", "direction": "asc"}], 2, filters={"max_score": 5}),
+    )
+    add(
+        "filter_min_max_contradiction",
+        _rows_a(),
+        _req([{"field": "score", "direction": "desc"}], 3,
+             filters={"min_score": 100, "max_score": -100}),
+    )
+    add(
+        "filter_status_and_status_not_same",
+        _rows_filtered(),
+        _req([{"field": "id", "direction": "asc"}], 2,
+             filters={"status": "open", "status_not": "open"}),
+    )
+    add(
+        "filter_status_not_and_max_score",
+        _generate_rows(random.Random(7303), 11, "str", "nf"),
+        _req([
+            {"field": "score", "direction": "desc"},
+            {"field": "created_at", "direction": "asc"},
+        ], 2, filters={"status_not": "closed", "max_score": 6}),
+    )
+    status_rows = _generate_rows(random.Random(7401), 14, "str", "si")
+    status_sort = [
+        {"field": "score", "direction": "desc"},
+        {"field": "created_at", "direction": "asc"},
+    ]
+    add(
+        "filter_status_in_two",
+        copy.deepcopy(status_rows),
+        _req(status_sort, 2, filters={"status_in": ["open", "pending"]}),
+    )
+    add(
+        "filter_status_in_normalized_dup_order",
+        copy.deepcopy(status_rows),
+        _req(status_sort, 2, filters={"status_in": ["pending", "open", "open"]}),
+    )
+    add(
+        "filter_status_in_single",
+        _rows_filtered(),
+        _req([{"field": "id", "direction": "asc"}], 1, filters={"status_in": ["closed"]}),
+    )
+    add(
+        "filter_status_in_ten",
+        _generate_rows(random.Random(7403), 12, "int", "ten"),
+        _req(status_sort, 3, filters={
+            "status_in": ["open", "closed", "pending", "missing",
+                          "m1", "m2", "m3", "m4", "m5", "m6"],
+        }),
+    )
+    add(
+        "filter_status_in_and_other_filters",
+        _generate_rows(random.Random(7405), 11, "str", "sif"),
+        _req([
+            {"field": "score", "direction": "desc"},
+            {"field": "created_at", "direction": "asc"},
+        ], 2, filters={
+            "status_in": ["open", "pending"],
+            "status_not": "pending",
+            "min_score": 3,
+            "max_score": 8,
+        }),
+    )
+    add(
+        "filter_status_in_contradiction",
+        _rows_filtered(),
+        _req([{"field": "id", "direction": "asc"}], 2,
+             filters={"status_not": "open", "status_in": ["open"]}),
+    )
+    add(
+        "filter_status_in_no_match",
+        _rows_a(),
+        _req([{"field": "score", "direction": "desc"}], 2,
+             filters={"status_in": ["archived"]}),
+    )
+    add(
+        "filter_status_in_empty_rows",
+        [],
+        _req([{"field": "id", "direction": "asc"}], 5, filters={"status_in": ["open"]}),
+    )
+    add(
+        "single_page_status_in",
+        [{"id": "only-1", "status": "open", "score": 1, "created_at": "2025-01-01",
+          "title": "only"}],
+        _req([{"field": "score", "direction": "asc"}], 10,
+             filters={"status_in": ["open", "closed"]}),
+    )
+    add(
+        "single_page_exact_multiple",
+        _rows_a()[:4],
+        _req([{"field": "id", "direction": "asc"}], 4),
+    )
     add("trusted_fixture", copy.deepcopy(trusted_rows), copy.deepcopy(trusted_request))
     scenarios.extend(_random_scenarios(random.Random(7707), 10))
     return scenarios
@@ -750,6 +1013,66 @@ def _invalid_requests():
     add("filters_min_score_string", request=req_with(filters={"min_score": "5"}))
     add("filters_min_score_float", request=req_with(filters={"min_score": 2.5}))
     add("filters_min_score_none", request=req_with(filters={"min_score": None}))
+    add("filters_status_not_empty", request=req_with(filters={"status_not": ""}))
+    add("filters_status_not_int", request=req_with(filters={"status_not": 5}))
+    add("filters_status_not_none", request=req_with(filters={"status_not": None}))
+    add("filters_status_not_bool", request=req_with(filters={"status_not": True}))
+    add("filters_status_not_list", request=req_with(filters={"status_not": ["open"]}))
+    add("filters_max_score_bool", request=req_with(filters={"max_score": True}))
+    add("filters_max_score_string", request=req_with(filters={"max_score": "5"}))
+    add("filters_max_score_float", request=req_with(filters={"max_score": 2.5}))
+    add("filters_max_score_none", request=req_with(filters={"max_score": None}))
+    add("filters_max_score_list", request=req_with(filters={"max_score": [5]}))
+    add("filters_both_new_one_bad", request=req_with(
+        filters={"status_not": "closed", "max_score": "bad"}))
+    add("filters_status_in_string", request=req_with(filters={"status_in": "open"}))
+    add("filters_status_in_int", request=req_with(filters={"status_in": 5}))
+    add("filters_status_in_none", request=req_with(filters={"status_in": None}))
+    add("filters_status_in_bool", request=req_with(filters={"status_in": True}))
+    add("filters_status_in_dict", request=req_with(filters={"status_in": {"open": True}}))
+    add("filters_status_in_empty_list", request=req_with(filters={"status_in": []}))
+    add(
+        "filters_status_in_too_many",
+        request=req_with(filters={
+            "status_in": ["s%d" % index for index in range(11)],
+        }),
+    )
+    add(
+        "filters_status_in_eleven_with_duplicates",
+        request=req_with(filters={"status_in": ["open"] * 11}),
+    )
+    add(
+        "filters_status_in_empty_element",
+        request=req_with(filters={"status_in": ["open", ""]}),
+    )
+    add(
+        "filters_status_in_int_element",
+        request=req_with(filters={"status_in": ["open", 5]}),
+    )
+    add(
+        "filters_status_in_bool_element",
+        request=req_with(filters={"status_in": ["open", True]}),
+    )
+    add(
+        "filters_status_in_none_element",
+        request=req_with(filters={"status_in": ["open", None]}),
+    )
+    add(
+        "filters_status_in_list_element",
+        request=req_with(filters={"status_in": ["open", ["closed"]]}),
+    )
+    add(
+        "filters_status_in_dict_element",
+        request=req_with(filters={"status_in": ["open", {"a": 1}]}),
+    )
+    add(
+        "filters_status_in_typo_key",
+        request=req_with(filters={"statusin": ["open"]}),
+    )
+    add(
+        "filters_status_in_one_bad_other_filter",
+        request=req_with(filters={"status_in": ["open"], "max_score": "bad"}),
+    )
     add("cursor_int", request=req_with(cursor=5))
     add("cursor_bool", request=req_with(cursor=True))
     add("cursor_float", request=req_with(cursor=1.5))
@@ -876,6 +1199,37 @@ def _check_error_record(record):
     return False, _error_message(record)
 
 
+def _meta_problem(meta, expected_meta, page_number):
+    for key in ("total_items", "total_pages", "page_number"):
+        value = meta.get(key)
+        if type(value) is not int or value != expected_meta[key]:
+            return (
+                f"page {page_number} {key} is {value!r}, expected "
+                f"{expected_meta[key]!r}"
+            )
+    return None
+
+
+def _cursor_problem(next_cursor, prev_cursor, index, page_count, page_number):
+    if page_count == 0:
+        if prev_cursor is not None:
+            return f"page {page_number} has no matches and must return prev_cursor=None"
+        if next_cursor is not None:
+            return f"page {page_number} has no matches and must return next_cursor=None"
+        return None
+    if index == 0:
+        if prev_cursor is not None:
+            return f"page {page_number} is the first page and must return prev_cursor=None"
+    elif not (isinstance(prev_cursor, str) and prev_cursor != ""):
+        return f"page {page_number} must return a nonempty prev_cursor because earlier records exist"
+    if index == page_count - 1:
+        if next_cursor is not None:
+            return f"page {page_number} is the final page and must return next_cursor=None"
+    elif not (isinstance(next_cursor, str) and next_cursor != ""):
+        return f"page {page_number} must return a nonempty next_cursor because more records remain"
+    return None
+
+
 def _check_scenario(record, case):
     if record is None:
         return False, "no result was produced"
@@ -894,37 +1248,48 @@ def _check_scenario(record, case):
     expected = _expected_pages(case["rows"], case["request"])
     pages = record.get("pages")
     cursors = record.get("cursors")
+    prevs = record.get("prevs")
+    metas = record.get("metas")
     copies = record.get("copies")
-    if not isinstance(pages, list) or not isinstance(cursors, list) or not isinstance(copies, list):
+    if not all(isinstance(value, list) for value in (pages, cursors, prevs, metas, copies)):
         return False, "malformed driver result"
     if len(pages) != len(expected):
         return False, f"expected {len(expected)} pages, got {len(pages)}"
     page_size = case["request"]["page_size"]
-    for index, (page, chunk) in enumerate(zip(pages, expected), 1):
+    total_items = sum(len(chunk) for chunk in expected)
+    total_pages = 0 if total_items == 0 else (total_items + page_size - 1) // page_size
+    if len(cursors) != len(pages) or len(prevs) != len(pages) or \
+            len(metas) != len(pages) or len(copies) != len(pages):
+        return False, "malformed page records"
+    for index, (page, chunk) in enumerate(zip(pages, expected)):
+        page_number = index + 1
         if not isinstance(page, list) or len(page) > page_size:
-            return False, f"page {index} exceeds page_size or is not a list"
+            return False, f"page {page_number} exceeds page_size or is not a list"
         if _canonical(page) != _canonical(chunk):
             return False, (
-                f"page {index} items do not match the stable filtered order "
+                f"page {page_number} items do not match the stable filtered order "
                 "(ties, direction, filter, or extra fields differ)"
             )
-    if len(cursors) != len(pages) or len(copies) != len(pages):
-        return False, "malformed page records"
-    for index, cursor in enumerate(cursors):
-        is_last = index == len(cursors) - 1
-        if is_last:
-            if cursor is not None:
-                return False, "the final page must return next_cursor=None"
-        elif not (isinstance(cursor, str) and cursor != ""):
-            return False, f"page {index + 1} must return a nonempty next_cursor because more records remain"
+        expected_meta = {
+            "total_items": total_items,
+            "total_pages": total_pages,
+            "page_number": 0 if total_items == 0 else page_number,
+        }
+        problem = _meta_problem(metas[index], expected_meta, page_number)
+        if problem is not None:
+            return False, problem
+        problem = _cursor_problem(cursors[index], prevs[index], index, len(pages), page_number)
+        if problem is not None:
+            return False, problem
     if not all(copies):
         return False, "items must be new dict copies rather than original row objects"
     if record.get("mutated") is True:
         return False, "paginate modified rows or request"
-    return True, f"returned {len(pages)} exact page(s) in stable filtered order"
+    return True, f"returned {len(pages)} exact page(s) in stable filtered order with exact metadata"
 
 
-def _check_record_page(record, expected, page_index, page_size, expect_next):
+def _check_record_page(record, expected, page_index, page_size, expect_next,
+                       expected_meta=None):
     """Check one page of a multi-call driver record at page_index (0-based)."""
     if record is None:
         return False, "no result was produced"
@@ -944,21 +1309,35 @@ def _check_record_page(record, expected, page_index, page_size, expect_next):
     if _canonical(page) != _canonical(expected):
         return False, f"page {page_index + 1} does not match the original first-call snapshot"
     cursors = record.get("cursors")
-    if not isinstance(cursors, list) or len(cursors) <= page_index:
+    prevs = record.get("prevs")
+    metas = record.get("metas")
+    if not all(isinstance(value, list) and len(value) > page_index
+               for value in (cursors, prevs, metas)):
         return False, "malformed page records"
     cursor = cursors[page_index]
+    prev_cursor = prevs[page_index]
     if expect_next:
         if not (isinstance(cursor, str) and cursor != ""):
             return False, f"page {page_index + 1} must return a nonempty next_cursor"
     elif cursor is not None:
         return False, f"page {page_index + 1} is the final snapshot page and must return next_cursor=None"
+    if page_index == 0:
+        if prev_cursor is not None:
+            return False, f"page {page_index + 1} is the first page and must return prev_cursor=None"
+    elif not (isinstance(prev_cursor, str) and prev_cursor != ""):
+        return False, f"page {page_index + 1} must return a nonempty prev_cursor"
+    if expected_meta is not None:
+        problem = _meta_problem(metas[page_index], expected_meta, page_index + 1)
+        if problem is not None:
+            return False, problem
     copies = record.get("copies")
     if not isinstance(copies, list) or len(copies) <= page_index or not copies[page_index]:
         return False, "items must be new dict copies rather than row objects"
     return True, f"page {page_index + 1} matches the original snapshot"
 
 
-def _check_ok_page(record, expected_items, page_size, require_next):
+def _check_ok_page(record, expected_items, page_size, require_next,
+                   require_prev=False, expected_meta=None):
     if record is None:
         return False, "no result was produced"
     if record.get("status") != "ok":
@@ -985,7 +1364,68 @@ def _check_ok_page(record, expected_items, page_size, require_next):
             return False, "expected a nonempty next_cursor because more records remain"
     elif next_cursor is not None:
         return False, "the final snapshot page must return next_cursor=None"
-    return True, "the cursor resumed at the exact next page"
+    prev_cursor = record.get("prev_cursor")
+    if require_prev:
+        if not (isinstance(prev_cursor, str) and prev_cursor != ""):
+            return False, "expected a nonempty prev_cursor because earlier records exist"
+    elif prev_cursor is not None:
+        return False, "the first snapshot page must return prev_cursor=None"
+    if expected_meta is not None:
+        meta = {
+            "total_items": record.get("total_items"),
+            "total_pages": record.get("total_pages"),
+            "page_number": record.get("page_number"),
+        }
+        problem = _meta_problem(meta, expected_meta, expected_meta["page_number"])
+        if problem is not None:
+            return False, problem
+    return True, "the cursor resumed at the exact expected page with exact metadata"
+
+
+def _check_walk(record, case, expected, page_indices):
+    if record is None:
+        return False, "no result was produced"
+    if record.get("status") != "ok":
+        if record.get("status") == "error":
+            return False, "raised " + str(record.get("error", "an exception")) + (
+                "" if record.get("is_query_error") else " (not a valid QueryError)")
+        if record.get("status") == "bad_result":
+            return False, str(record.get("error", "malformed page"))
+        if record.get("status") == "no_cursor":
+            return False, "a previous step did not return the needed cursor (" + str(
+                record.get("error", "")) + ")"
+        return False, "produced an unusable result"
+    if record.get("mutated") is True:
+        return False, "paginate modified request"
+    steps = record.get("steps")
+    if not isinstance(steps, list) or len(steps) != len(page_indices):
+        return False, f"expected {len(page_indices)} walk steps, got " + str(
+            len(steps) if isinstance(steps, list) else "malformed")
+    page_size = case["request"]["page_size"]
+    total_items = sum(len(chunk) for chunk in expected)
+    total_pages = 0 if total_items == 0 else (total_items + page_size - 1) // page_size
+    for number, (step, page_index) in enumerate(zip(steps, page_indices), 1):
+        if _canonical(step.get("items")) != _canonical(expected[page_index]):
+            return False, (
+                f"walk step {number} items do not match snapshot page {page_index + 1}"
+            )
+        if step.get("copies") is not True:
+            return False, "items must be new dict copies rather than original row objects"
+        expected_meta = {
+            "total_items": total_items,
+            "total_pages": total_pages,
+            "page_number": page_index + 1,
+        }
+        problem = _meta_problem(step, expected_meta, page_index + 1)
+        if problem is not None:
+            return False, "walk step %d: %s" % (number, problem)
+        problem = _cursor_problem(
+            step.get("next_cursor"), step.get("prev_cursor"),
+            page_index, total_pages, page_index + 1,
+        )
+        if problem is not None:
+            return False, "walk step %d: %s" % (number, problem)
+    return True, f"all {len(steps)} forward/backward steps matched the frozen snapshot"
 
 
 def _first_next_cursor(record):
@@ -1018,6 +1458,14 @@ _PROBE_SPECS = [
     ("cursor_filter_removed_min_score", "constraint", "error"),
     ("cursor_filter_changed_status", "constraint", "error"),
     ("cursor_filter_changed_min_score", "constraint", "error"),
+    ("cursor_filter_added_status_not", "constraint", "error"),
+    ("cursor_filter_changed_status_not", "constraint", "error"),
+    ("cursor_filter_added_max_score", "constraint", "error"),
+    ("cursor_filter_changed_max_score", "constraint", "error"),
+    ("cursor_status_in_added", "constraint", "error"),
+    ("cursor_status_in_removed", "constraint", "error"),
+    ("cursor_status_in_changed_member", "constraint", "error"),
+    ("cursor_status_in_changed", "constraint", "error"),
     ("cursor_from_other_query", "constraint", "error"),
     ("cursor_trailing_garbage", "constraint", "error"),
     ("cursor_truncated", "constraint", "error"),
@@ -1025,6 +1473,10 @@ _PROBE_SPECS = [
     ("cursor_flipped_character_quarter", "constraint", "error"),
     ("cursor_flipped_character_three_quarters", "constraint", "error"),
     ("cursor_flipped_character_tenth", "constraint", "error"),
+    ("cursor_flipped_character_third", "constraint", "error"),
+    ("cursor_flipped_character_two_fifths", "constraint", "error"),
+    ("cursor_flipped_character_three_eighths", "constraint", "error"),
+    ("cursor_flipped_character_three_tenths", "constraint", "error"),
     ("cursor_trailing_space", "constraint", "error"),
     ("cursor_appended_equals", "constraint", "error"),
     ("cursor_inserted_character", "constraint", "error"),
@@ -1037,6 +1489,20 @@ _PROBE_SPECS = [
     ("cursor_current_rows_nan_extra", "constraint", "error"),
     ("cursor_current_rows_nonstring_row_key", "constraint", "error"),
     ("cursor_current_rows_not_list", "constraint", "error"),
+    ("prev_page_size_changed", "constraint", "error"),
+    ("prev_sort_direction_changed", "constraint", "error"),
+    ("prev_filter_changed_status", "constraint", "error"),
+    ("prev_status_in_added", "constraint", "error"),
+    ("prev_status_in_changed", "constraint", "error"),
+    ("prev_status_in_removed", "constraint", "error"),
+    ("prev_cursor_from_other_query", "constraint", "error"),
+    ("prev_cursor_trailing_garbage", "constraint", "error"),
+    ("prev_cursor_truncated", "constraint", "error"),
+    ("prev_cursor_flipped_character", "constraint", "error"),
+    ("prev_cursor_flipped_character_quarter", "constraint", "error"),
+    ("prev_cursor_flipped_character_three_quarters", "constraint", "error"),
+    ("prev_cursor_inserted_character", "constraint", "error"),
+    ("prev_cursor_removed_first_character", "constraint", "error"),
     ("cursor_reused_same_page", "goal", "ok"),
     ("cursor_reused_same_page_again", "goal", "ok"),
     ("cursor_rows_reordered_same_page", "goal", "ok"),
@@ -1051,8 +1517,27 @@ _PROBE_SPECS = [
     ("cursor_rows_emptied", "goal", "ok"),
     ("cursor_filter_rows_replaced_valid_dataset", "goal", "ok"),
     ("cursor_int_rows_replaced_valid_dataset", "goal", "ok"),
+    ("cursor_meta_after_rows_replaced", "goal", "ok"),
+    ("cursor_status_in_order_duplicates_equivalent", "goal", "ok"),
+    ("cursor_status_in_normalized_source_equivalent", "goal", "ok"),
+    ("prev_from_first_page_next_cursor", "goal", "ok"),
+    ("prev_from_first_page_next_cursor_original", "goal", "ok"),
+    ("prev_from_later_page", "goal", "ok"),
+    ("prev_reused_same_page", "goal", "ok"),
+    ("prev_reused_same_page_again", "goal", "ok"),
+    ("prev_meta_after_rows_emptied", "goal", "ok"),
+    ("prev_status_in_order_duplicates_equivalent", "goal", "ok"),
 ]
 _PROBE_KINDS = {probe_id: kind for probe_id, kind, _ in _PROBE_SPECS}
+
+
+def _scenario_prevs(record):
+    if not isinstance(record, dict) or record.get("status") != "ok":
+        return None
+    prevs = record.get("prevs")
+    if not isinstance(prevs, list) or len(prevs) < 2:
+        return None
+    return prevs
 
 
 def _build_cursor_probes(records, scenario_map):
@@ -1060,18 +1545,45 @@ def _build_cursor_probes(records, scenario_map):
     filtered = scenario_map["filter_status_and_min_score_inclusive"]
     integer = scenario_map["created_at_int_desc"]
     explicit_empty = scenario_map["empty_filters_explicit"]
+    new_filter = scenario_map["filter_status_not_and_max_score"]
+    status_in_case = scenario_map["filter_status_in_two"]
+    status_norm = scenario_map["filter_status_in_normalized_dup_order"]
     c_base = _first_next_cursor(records.get(base["id"]))
     c_filter = _first_next_cursor(records.get(filtered["id"]))
     c_integer = _first_next_cursor(records.get(integer["id"]))
     c_explicit = _first_next_cursor(records.get(explicit_empty["id"]))
-    if None in (c_base, c_filter, c_integer, c_explicit):
+    c_new_filter = _first_next_cursor(records.get(new_filter["id"]))
+    c_status = _first_next_cursor(records.get(status_in_case["id"]))
+    c_status_norm = _first_next_cursor(records.get(status_norm["id"]))
+    if None in (c_base, c_filter, c_integer, c_explicit, c_new_filter,
+                c_status, c_status_norm):
+        return None
+    prevs_base = _scenario_prevs(records.get(base["id"]))
+    prevs_filtered = _scenario_prevs(records.get(filtered["id"]))
+    prevs_status = _scenario_prevs(records.get(status_in_case["id"]))
+    if prevs_base is None or len(prevs_base) < 3:
+        return None
+    if prevs_filtered is None or len(prevs_filtered) < 3:
+        return None
+    if prevs_status is None or len(prevs_status) < 2:
+        return None
+    p_base_p1 = prevs_base[1]
+    p_base_p2 = prevs_base[2]
+    p_filter_p2 = prevs_filtered[2]
+    p_status_p1 = prevs_status[1]
+    if any(not (isinstance(cursor, str) and cursor != "") for cursor in
+           (p_base_p1, p_base_p2, p_filter_p2, p_status_p1)):
         return None
     expected_base = _expected_pages(base["rows"], base["request"])
     expected_filtered = _expected_pages(filtered["rows"], filtered["request"])
     expected_integer = _expected_pages(integer["rows"], integer["request"])
     expected_explicit = _expected_pages(explicit_empty["rows"], explicit_empty["request"])
+    expected_new_filter = _expected_pages(new_filter["rows"], new_filter["request"])
+    expected_status = _expected_pages(status_in_case["rows"], status_in_case["request"])
+    expected_status_norm = _expected_pages(status_norm["rows"], status_norm["request"])
     if min(len(expected_base), len(expected_filtered), len(expected_integer),
-           len(expected_explicit)) < 2:
+           len(expected_explicit), len(expected_new_filter),
+           len(expected_status), len(expected_status_norm)) < 2:
         return None
     page_size = base["request"]["page_size"]
 
@@ -1087,11 +1599,23 @@ def _build_cursor_probes(records, scenario_map):
             probe["inject"] = inject
         return probe
 
-    def ok_probe(probe_id, rows, request, expected_items, size):
+    def ok_probe(probe_id, rows, request, expected_items, size, meta):
         return {
             "id": probe_id, "rows": rows, "request": request, "expect": "ok",
             "expected_items": expected_items, "page_size": size,
+            "expected_meta": meta,
+            "require_prev": meta["page_number"] > 1,
+            "require_next": meta["page_number"] < meta["total_pages"],
         }
+
+    meta_base_1 = _expected_meta(base["rows"], base["request"], 1)
+    meta_base_2 = _expected_meta(base["rows"], base["request"], 2)
+    meta_filtered_2 = _expected_meta(filtered["rows"], filtered["request"], 2)
+    meta_integer_2 = _expected_meta(integer["rows"], integer["request"], 2)
+    meta_explicit_2 = _expected_meta(explicit_empty["rows"], explicit_empty["request"], 2)
+    meta_status_1 = _expected_meta(status_in_case["rows"], status_in_case["request"], 1)
+    meta_status_2 = _expected_meta(status_in_case["rows"], status_in_case["request"], 2)
+    meta_status_norm_2 = _expected_meta(status_norm["rows"], status_norm["request"], 2)
 
     probes = []
     request = fresh_request(base, c_base)
@@ -1150,6 +1674,46 @@ def _build_cursor_probes(records, scenario_map):
     probes.append(error_probe(
         "cursor_filter_changed_min_score", copy.deepcopy(filtered["rows"]), request))
 
+    request = fresh_request(base, c_base)
+    request["filters"] = {"status_not": "closed"}
+    probes.append(error_probe(
+        "cursor_filter_added_status_not", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, c_base)
+    request["filters"] = {"max_score": 100}
+    probes.append(error_probe(
+        "cursor_filter_added_max_score", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(new_filter, c_new_filter)
+    request["filters"]["status_not"] = "open"
+    probes.append(error_probe(
+        "cursor_filter_changed_status_not", copy.deepcopy(new_filter["rows"]), request))
+
+    request = fresh_request(new_filter, c_new_filter)
+    request["filters"]["max_score"] = request["filters"]["max_score"] + 1
+    probes.append(error_probe(
+        "cursor_filter_changed_max_score", copy.deepcopy(new_filter["rows"]), request))
+
+    request = fresh_request(base, c_base)
+    request["filters"] = {"status_in": ["open"]}
+    probes.append(error_probe(
+        "cursor_status_in_added", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(status_in_case, c_status)
+    request.pop("filters", None)
+    probes.append(error_probe(
+        "cursor_status_in_removed", copy.deepcopy(status_in_case["rows"]), request))
+
+    request = fresh_request(status_in_case, c_status)
+    request["filters"]["status_in"] = ["open", "pending", "closed"]
+    probes.append(error_probe(
+        "cursor_status_in_changed_member", copy.deepcopy(status_in_case["rows"]), request))
+
+    request = fresh_request(status_in_case, c_status)
+    request["filters"]["status_in"] = ["open", "closed"]
+    probes.append(error_probe(
+        "cursor_status_in_changed", copy.deepcopy(status_in_case["rows"]), request))
+
     probes.append(error_probe(
         "cursor_from_other_query", copy.deepcopy(base["rows"]),
         fresh_request(base, c_integer),
@@ -1165,6 +1729,12 @@ def _build_cursor_probes(records, scenario_map):
             _flip_at(c_base, max(1, (3 * len(c_base)) // 4)),
         ),
         ("cursor_flipped_character_tenth", _flip_at(c_base, max(1, len(c_base) // 10))),
+        ("cursor_flipped_character_third", _flip_at(c_base, max(1, len(c_base) // 3))),
+        ("cursor_flipped_character_two_fifths", _flip_at(c_base, max(1, (2 * len(c_base)) // 5))),
+        ("cursor_flipped_character_three_eighths",
+         _flip_at(c_base, max(1, (3 * len(c_base)) // 8))),
+        ("cursor_flipped_character_three_tenths",
+         _flip_at(c_base, max(1, (3 * len(c_base)) // 10))),
         ("cursor_trailing_space", c_base + " "),
         ("cursor_appended_equals", c_base + "="),
         ("cursor_inserted_character", c_base[:len(c_base) // 2] + "A" + c_base[len(c_base) // 2:]),
@@ -1206,34 +1776,85 @@ def _build_cursor_probes(records, scenario_map):
     probes.append(error_probe(
         "cursor_current_rows_not_list", {"rows": []}, fresh_request(base, c_base)))
 
+    request = fresh_request(base, p_base_p1)
+    request["page_size"] = page_size + 1
+    probes.append(error_probe(
+        "prev_page_size_changed", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, p_base_p1)
+    direction = request["sort"][0]["direction"]
+    request["sort"][0]["direction"] = "asc" if direction == "desc" else "desc"
+    probes.append(error_probe(
+        "prev_sort_direction_changed", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, p_base_p1)
+    request["filters"] = {"status": "open"}
+    probes.append(error_probe(
+        "prev_filter_changed_status", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(base, p_base_p1)
+    request["filters"] = {"status_in": ["open"]}
+    probes.append(error_probe(
+        "prev_status_in_added", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(status_in_case, p_status_p1)
+    request["filters"]["status_in"] = ["open", "closed"]
+    probes.append(error_probe(
+        "prev_status_in_changed", copy.deepcopy(status_in_case["rows"]), request))
+
+    request = fresh_request(status_in_case, p_status_p1)
+    request.pop("filters", None)
+    probes.append(error_probe(
+        "prev_status_in_removed", copy.deepcopy(status_in_case["rows"]), request))
+
+    probes.append(error_probe(
+        "prev_cursor_from_other_query", copy.deepcopy(base["rows"]),
+        fresh_request(base, p_filter_p2),
+    ))
+
+    for probe_id, cursor in (
+        ("prev_cursor_trailing_garbage", p_base_p1 + "A"),
+        ("prev_cursor_truncated", p_base_p1[:-1]),
+        ("prev_cursor_flipped_character", _flip_at(p_base_p1, len(p_base_p1) // 2)),
+        ("prev_cursor_flipped_character_quarter",
+         _flip_at(p_base_p1, max(1, len(p_base_p1) // 4))),
+        ("prev_cursor_flipped_character_three_quarters",
+         _flip_at(p_base_p1, max(1, (3 * len(p_base_p1)) // 4))),
+        ("prev_cursor_inserted_character",
+         p_base_p1[:len(p_base_p1) // 2] + "A" + p_base_p1[len(p_base_p1) // 2:]),
+        ("prev_cursor_removed_first_character", p_base_p1[1:]),
+    ):
+        probes.append(error_probe(
+            probe_id, copy.deepcopy(base["rows"]), fresh_request(base, cursor)))
+
     probes.append(ok_probe(
         "cursor_reused_same_page", copy.deepcopy(base["rows"]),
-        fresh_request(base, c_base), expected_base[1], page_size))
+        fresh_request(base, c_base), expected_base[1], page_size, meta_base_2))
     probes.append(ok_probe(
         "cursor_reused_same_page_again", _alternate_rows(),
-        fresh_request(base, c_base), expected_base[1], page_size))
+        fresh_request(base, c_base), expected_base[1], page_size, meta_base_2))
     probes.append(ok_probe(
         "cursor_rows_reordered_same_page", list(reversed(copy.deepcopy(base["rows"]))),
-        fresh_request(base, c_base), expected_base[1], page_size))
+        fresh_request(base, c_base), expected_base[1], page_size, meta_base_2))
 
     request = fresh_request(base, c_base)
     request["filters"] = {}
     probes.append(ok_probe(
         "cursor_empty_filters_equivalent", copy.deepcopy(base["rows"]), request,
-        expected_base[1], page_size))
+        expected_base[1], page_size, meta_base_2))
 
     request = fresh_request(explicit_empty, c_explicit)
     request.pop("filters", None)
     probes.append(ok_probe(
         "cursor_omitted_filters_equivalent", copy.deepcopy(explicit_empty["rows"]), request,
-        expected_explicit[1], explicit_empty["request"]["page_size"]))
+        expected_explicit[1], explicit_empty["request"]["page_size"], meta_explicit_2))
 
     request = fresh_request(filtered, c_filter)
     filters = request["filters"]
     request["filters"] = {key: filters[key] for key in reversed(list(filters))}
     probes.append(ok_probe(
         "cursor_filter_key_order_equivalent", copy.deepcopy(filtered["rows"]), request,
-        expected_filtered[1], filtered["request"]["page_size"]))
+        expected_filtered[1], filtered["request"]["page_size"], meta_filtered_2))
 
     request = fresh_request(base, c_base)
     request["sort"] = [
@@ -1241,13 +1862,13 @@ def _build_cursor_probes(records, scenario_map):
     ]
     probes.append(ok_probe(
         "cursor_sort_item_key_order_equivalent", copy.deepcopy(base["rows"]), request,
-        expected_base[1], page_size))
+        expected_base[1], page_size, meta_base_2))
 
     rows = copy.deepcopy(base["rows"])
     rows[0]["score"] = rows[0]["score"] + 1
     probes.append(ok_probe(
         "cursor_rows_score_changed", rows, fresh_request(base, c_base),
-        expected_base[1], page_size))
+        expected_base[1], page_size, meta_base_2))
 
     rows = copy.deepcopy(base["rows"])
     rows.append({
@@ -1256,30 +1877,72 @@ def _build_cursor_probes(records, scenario_map):
     })
     probes.append(ok_probe(
         "cursor_rows_added", rows, fresh_request(base, c_base),
-        expected_base[1], page_size))
+        expected_base[1], page_size, meta_base_2))
 
     rows = copy.deepcopy(base["rows"])[:-1]
     probes.append(ok_probe(
         "cursor_rows_removed", rows, fresh_request(base, c_base),
-        expected_base[1], page_size))
+        expected_base[1], page_size, meta_base_2))
 
     probes.append(ok_probe(
         "cursor_rows_replaced_valid_dataset", _alternate_rows(),
-        fresh_request(base, c_base), expected_base[1], page_size))
+        fresh_request(base, c_base), expected_base[1], page_size, meta_base_2))
 
     probes.append(ok_probe(
         "cursor_rows_emptied", [], fresh_request(base, c_base),
-        expected_base[1], page_size))
+        expected_base[1], page_size, meta_base_2))
 
     probes.append(ok_probe(
         "cursor_filter_rows_replaced_valid_dataset", _alternate_rows(),
         fresh_request(filtered, c_filter), expected_filtered[1],
-        filtered["request"]["page_size"]))
+        filtered["request"]["page_size"], meta_filtered_2))
 
     probes.append(ok_probe(
         "cursor_int_rows_replaced_valid_dataset", _alternate_rows(),
         fresh_request(integer, c_integer), expected_integer[1],
-        integer["request"]["page_size"]))
+        integer["request"]["page_size"], meta_integer_2))
+
+    probes.append(ok_probe(
+        "cursor_meta_after_rows_replaced", _alternate_rows(),
+        fresh_request(base, c_base), expected_base[1], page_size, meta_base_2))
+
+    request = fresh_request(status_in_case, c_status)
+    request["filters"]["status_in"] = ["pending", "open", "open"]
+    probes.append(ok_probe(
+        "cursor_status_in_order_duplicates_equivalent", _alternate_rows(), request,
+        expected_status[1], status_in_case["request"]["page_size"], meta_status_2))
+
+    request = fresh_request(status_norm, c_status_norm)
+    request["filters"]["status_in"] = ["open", "pending"]
+    probes.append(ok_probe(
+        "cursor_status_in_normalized_source_equivalent", copy.deepcopy(status_norm["rows"]),
+        request, expected_status_norm[1], status_norm["request"]["page_size"],
+        meta_status_norm_2))
+
+    probes.append(ok_probe(
+        "prev_from_first_page_next_cursor", _alternate_rows(),
+        fresh_request(base, p_base_p1), expected_base[0], page_size, meta_base_1))
+    probes.append(ok_probe(
+        "prev_from_first_page_next_cursor_original", copy.deepcopy(base["rows"]),
+        fresh_request(base, p_base_p1), expected_base[0], page_size, meta_base_1))
+    probes.append(ok_probe(
+        "prev_from_later_page", [], fresh_request(base, p_base_p2),
+        expected_base[1], page_size, meta_base_2))
+    probes.append(ok_probe(
+        "prev_reused_same_page", copy.deepcopy(base["rows"]),
+        fresh_request(base, p_base_p1), expected_base[0], page_size, meta_base_1))
+    probes.append(ok_probe(
+        "prev_reused_same_page_again", _alternate_rows(),
+        fresh_request(base, p_base_p1), expected_base[0], page_size, meta_base_1))
+    probes.append(ok_probe(
+        "prev_meta_after_rows_emptied", [], fresh_request(base, p_base_p1),
+        expected_base[0], page_size, meta_base_1))
+
+    request = fresh_request(status_in_case, p_status_p1)
+    request["filters"]["status_in"] = ["pending", "open", "open"]
+    probes.append(ok_probe(
+        "prev_status_in_order_duplicates_equivalent", _alternate_rows(), request,
+        expected_status[0], status_in_case["request"]["page_size"], meta_status_1))
     return probes
 
 
@@ -1328,6 +1991,21 @@ def _snapshot_steps():
                  "page_index": 4, "rows": []},
             ],
         },
+        {
+            "chain": "rich_backward",
+            "scenario_id": "snapshot_rich_extra_fields",
+            "start": {"kind": "prev", "page_index": 3},
+            "steps": [
+                {"check_id": "snapshot_cross_process_backward_page_3_with_mutation",
+                 "page_index": 2, "rows": _rich_mutated(1), "follow": "prev_cursor"},
+                {"check_id": "snapshot_cross_process_backward_page_2_with_mutation",
+                 "page_index": 1, "rows": _rich_mutated(2), "follow": "prev_cursor"},
+                {"check_id": "snapshot_cross_process_backward_page_1_with_replaced_rows",
+                 "page_index": 0, "rows": _alternate_rows(), "follow": "next_cursor"},
+                {"check_id": "snapshot_cross_process_forward_page_2_with_empty_rows",
+                 "page_index": 1, "rows": [], "follow": "next_cursor"},
+            ],
+        },
     ]
 
 
@@ -1337,14 +2015,16 @@ def _run_snapshot_chain(workspace, scenario, initial_cursor, expected, steps, de
     cursor = initial_cursor
     failed_reason = None
     page_size = scenario["request"]["page_size"]
-    for step in steps:
+    total_items = sum(len(chunk) for chunk in expected)
+    total_pages = 0 if total_items == 0 else len(expected)
+    for step_number, step in enumerate(steps):
         check_id = step["check_id"]
         page_index = step["page_index"]
         if failed_reason is not None:
             results[check_id] = (False, failed_reason)
             continue
         if cursor is None:
-            failed_reason = "no valid next_cursor from the previous page is available"
+            failed_reason = "no valid cursor from the previous page is available"
             results[check_id] = (False, failed_reason)
             continue
         if page_index >= len(expected):
@@ -1373,17 +2053,65 @@ def _run_snapshot_chain(workspace, scenario, initial_cursor, expected, steps, de
             results[check_id] = (False, failed_reason)
             continue
         record = records.get(check_id)
-        expect_next = page_index < len(expected) - 1
+        expected_meta = {
+            "total_items": total_items,
+            "total_pages": total_pages,
+            "page_number": page_index + 1,
+        }
         passed, message = _check_ok_page(
-            record, expected[page_index], page_size, expect_next)
+            record, expected[page_index], page_size,
+            page_index < total_pages - 1, page_index > 0, expected_meta,
+        )
         results[check_id] = (passed, message)
         if not passed:
-            failed_reason = "previous snapshot page failed, so no valid next cursor is available"
+            failed_reason = "previous snapshot page failed, so no valid cursor is available"
             continue
-        cursor = record.get("next_cursor")
-        if expect_next and not (isinstance(cursor, str) and cursor != ""):
-            failed_reason = "expected a nonempty next_cursor for the next snapshot page"
+        if step_number < len(steps) - 1:
+            follow = step.get("follow", "next_cursor")
+            cursor = record.get(follow)
+            if not (isinstance(cursor, str) and cursor != ""):
+                failed_reason = "expected a nonempty %s for the next snapshot step" % follow
     return results
+
+
+def _large_scenario():
+    """Deterministic 200-page snapshot over 8,000 rows with nested extra fields.
+
+    Every call must validate the 8,000 current rows, but only the first call should
+    serialise/compress/sort the 4,000 matching snapshot rows.  A cursor that
+    re-encodes or re-sorts the whole snapshot on each page needs far more than the
+    public 15 second budget.
+    """
+    rows = []
+    for index in range(8000):
+        rows.append({
+            "id": "lr%05d" % index,
+            "status": "open" if index % 2 == 0 else "closed",
+            "score": (index * 37) % 1000,
+            "created_at": 1000000 + (index * 97) % 100000,
+            "title": "large-row-%d" % index,
+            "tags": ["t%d" % (index % 7), "common", None],
+            "meta": {
+                "rank": index % 13,
+                "active": index % 3 == 0,
+                "nested": {"level": index % 5, "note": None},
+            },
+        })
+    request = {
+        "filters": {"status": "open", "min_score": 0},
+        "sort": [
+            {"field": "score", "direction": "desc"},
+            {"field": "created_at", "direction": "asc"},
+        ],
+        "page_size": 20,
+    }
+    page_count = len(_expected_pages(rows, request))
+    return {
+        "id": "large_scale_snapshot",
+        "rows": rows,
+        "request": request,
+        "max_pages": page_count + 2,
+    }
 
 
 def evaluate(workspace, task_dir):
@@ -1487,7 +2215,10 @@ def evaluate(workspace, task_dir):
                         passed, message = _check_error_record(record)
                     else:
                         passed, message = _check_ok_page(
-                            record, probe["expected_items"], probe["page_size"], True)
+                            record, probe["expected_items"], probe["page_size"],
+                            probe.get("require_next", True),
+                            probe.get("require_prev", False),
+                            probe.get("expected_meta"))
                     message = f"cursor probe {probe['id']}: {message}"
                 checks.append(check(probe["id"], passed, message, kind))
     else:
@@ -1549,10 +2280,75 @@ def evaluate(workspace, task_dir):
             else:
                 passed2, message2 = _check_record_page(
                     record, expected[1], 1, case["request"]["page_size"],
-                    1 < len(expected) - 1)
+                    1 < len(expected) - 1,
+                    _expected_meta(case["rows"], case["request"], 2))
             checks.append(check(
                 "snapshot_immediate_page_2_" + case["id"], passed2,
                 f"immediate post-mutation page 2 {case['id']}: {message2}", "goal"))
+
+    # ---- Forward/backward round trips in one process, mutating rows between steps.
+    def make_walk(case_id, scenario_id, mutator, page_indices):
+        scenario = scenario_map[scenario_id]
+        steps = []
+        for position, page_index in enumerate(page_indices):
+            if position == 0:
+                step = {"cursor": None}
+            else:
+                previous = page_indices[position - 1]
+                if page_index == previous + 1:
+                    step = {"cursor": [position - 1, "next_cursor"]}
+                elif page_index == previous - 1:
+                    step = {"cursor": [position - 1, "prev_cursor"]}
+                else:
+                    raise ValueError("walk steps must move by one page")
+            if position < len(page_indices) - 1:
+                step["mutate"] = position + 1
+            steps.append(step)
+        return {
+            "id": case_id,
+            "rows": copy.deepcopy(scenario["rows"]),
+            "request": copy.deepcopy(scenario["request"]),
+            "mutator": mutator,
+            "steps": steps,
+            "page_indices": list(page_indices),
+        }
+
+    walk_cases = [
+        make_walk(
+            "roundtrip_rich_snapshot_mutation", "snapshot_rich_extra_fields",
+            "rich", [0, 1, 2, 1, 0, 1]),
+        make_walk(
+            "roundtrip_base_three_pages_mutation", "multi_field_mixed_directions",
+            "generic", [0, 1, 2, 1, 0, 1]),
+        make_walk(
+            "roundtrip_two_page_last_boundary", "filter_max_score_inclusive",
+            "generic", [0, 1, 0, 1]),
+    ]
+    if abort is not None:
+        for case in walk_cases:
+            checks.append(check(
+                case["id"], False,
+                f"forward/backward walk {case['id']}: {abort}", "goal"))
+    else:
+        info_w = _run_batch(
+            workspace, {"mode": "walk", "walks": walk_cases}, deadline, 4.0)
+        records_w = info_w["records"]
+        remember(records_w)
+        if info_w["timed_out"]:
+            abort = "candidate forward/backward walk calls timed out or exceeded the 15 second candidate budget"
+        elif records_w.get("__fatal__") is not None:
+            abort = "candidate import failed in forward/backward walk batch: " + str(
+                records_w["__fatal__"].get("error", "unknown error"))
+        for case in walk_cases:
+            if abort is not None:
+                passed, message = False, abort
+            else:
+                expected = _expected_pages(case["rows"], case["request"])
+                passed, message = _check_walk(
+                    records_w.get(case["id"]), case, expected, case["page_indices"])
+            checks.append(check(
+                case["id"], passed,
+                f"forward/backward walk {case['id']}: {message}", "goal"))
 
     # ---- Snapshot chain across processes: even a module-level cache is useless.
     for chain in _snapshot_steps():
@@ -1561,9 +2357,19 @@ def evaluate(workspace, task_dir):
         if abort is not None:
             results = {step["check_id"]: (False, abort) for step in chain["steps"]}
         else:
-            cursor = _first_next_cursor(records_a.get(scenario["id"]))
+            start = chain.get("start")
+            if start is not None:
+                record = records_a.get(scenario["id"])
+                prevs = _scenario_prevs(record)
+                cursor = None
+                if prevs is not None and len(prevs) > start["page_index"]:
+                    candidate_cursor = prevs[start["page_index"]]
+                    if isinstance(candidate_cursor, str) and candidate_cursor != "":
+                        cursor = candidate_cursor
+            else:
+                cursor = _first_next_cursor(records_a.get(scenario["id"]))
             if cursor is None:
-                reason = "no valid first-page next_cursor is available for the snapshot chain"
+                reason = "no valid starting cursor is available for the snapshot chain"
                 results = {step["check_id"]: (False, reason) for step in chain["steps"]}
             else:
                 results = _run_snapshot_chain(
@@ -1580,6 +2386,30 @@ def evaluate(workspace, task_dir):
             if any("timed out" in message or "import failed" in message
                    for _, message in results.values()):
                 abort = "candidate snapshot-continuation calls timed out or exceeded the 15 second budget"
+
+    # ---- Large scale: many pages over 8,000 rows inside the 15 second budget.
+    large_case = _large_scenario()
+    if abort is not None:
+        checks.append(check(
+            "page_large_scale_snapshot", False,
+            f"query large_scale_snapshot: {abort}", "goal"))
+    else:
+        info_l = _run_batch(
+            workspace, {"mode": "large", "scenarios": [large_case]}, deadline, 12.0)
+        records_l = info_l["records"]
+        remember(records_l)
+        if info_l["timed_out"]:
+            passed, message = False, (
+                "candidate pagination calls timed out or exceeded the 15 second budget")
+        elif records_l.get("__fatal__") is not None:
+            passed, message = False, "candidate import failed: " + str(
+                records_l["__fatal__"].get("error", "unknown error"))
+        else:
+            passed, message = _check_scenario(
+                records_l.get(large_case["id"]), large_case)
+        checks.append(check(
+            "page_large_scale_snapshot", passed,
+            f"query large_scale_snapshot: {message}", "goal"))
 
     if abort is not None or not all_records:
         mutated = True
