@@ -172,16 +172,72 @@ def items_are_new_copies(items, rows):
         return False
 
 
-def extract(result, rows):
+def row_spot_signature(rows):
+    length = len(rows)
+    if length <= 8:
+        return [
+            (id(row), row.get("id"), row.get("status"), row.get("score"), row.get("created_at"))
+            for row in rows
+        ]
+    indexes = (0, 1, 2, length // 2, length - 2, length - 1)
+    return (
+        length,
+        id(rows),
+        tuple(
+            (id(rows[index]), rows[index].get("id"), rows[index].get("status"),
+             rows[index].get("score"), rows[index].get("created_at"))
+            for index in indexes
+        ),
+    )
+
+
+def mutate_large_rows(rows, variant):
+    """Legal O(n) in-place mutation of a large row set without growing extras."""
+    if rows:
+        rows.pop(variant % len(rows))
+        rows.reverse()
+    length = len(rows)
+    pick = (variant * 37) % length if length else 0
+    for offset in range(min(4, length)):
+        row = rows[(pick + offset) % length]
+        row["status"] = "closed" if row.get("status") != "closed" else "open"
+        if type(row.get("score")) is int:
+            row["score"] = row["score"] + variant + offset
+        tags = row.get("tags")
+        if isinstance(tags, list):
+            if tags:
+                tags[0] = "MUTATED-%d" % variant
+            else:
+                tags.append("MUTATED-%d" % variant)
+        meta = row.get("meta")
+        if isinstance(meta, dict):
+            meta["active"] = not bool(meta.get("active"))
+            nested = meta.get("nested")
+            if isinstance(nested, dict):
+                nested["note"] = "MUTATED-%d" % variant
+    rows.append({
+        "id": "lm-%d" % variant,
+        "status": "open",
+        "score": 5000 + variant,
+        "created_at": 1000000 + variant,
+        "title": "mutated",
+        "tags": ["m", variant, None],
+        "meta": {"rank": variant, "active": False,
+                 "nested": {"level": variant, "note": None}},
+    })
+    rows.reverse()
+
+
+def extract(result, rows, check_copies=True):
     """Return a parsed page dict or (None, problem)."""
     required = (
         "items", "next_cursor", "prev_cursor",
-        "total_items", "total_pages", "page_number",
+        "total_items", "total_pages", "page_number", "facets",
     )
     if not isinstance(result, dict) or any(key not in result for key in required):
         return None, (
             "result must be a dict containing items, next_cursor, prev_cursor, "
-            "total_items, total_pages and page_number"
+            "total_items, total_pages, page_number and facets"
         )
     items = result["items"]
     next_cursor = result["next_cursor"]
@@ -197,9 +253,24 @@ def extract(result, rows):
         value = result[name]
         if type(value) is not int or value < 0:
             return None, name + " must be a non-negative plain int"
+    facets = result["facets"]
+    if not isinstance(facets, dict):
+        return None, "facets must be a dict"
+    facet_keys = list(facets.keys())
+    for key in facet_keys:
+        if type(key) is not str or key == "":
+            return None, "facets keys must be nonempty strings"
+    if facet_keys != sorted(facet_keys):
+        return None, "facets keys must be sorted lexicographically"
+    for value in facets.values():
+        if type(value) is not int or value < 1:
+            return None, "facets values must be positive plain ints"
     text = canon(items)
     if text is None:
         return None, "items are not JSON-compatible"
+    facets_text = canon(facets)
+    if facets_text is None:
+        return None, "facets are not JSON-compatible"
     return {
         "items": json.loads(text),
         "next_cursor": next_cursor,
@@ -207,7 +278,8 @@ def extract(result, rows):
         "total_items": result["total_items"],
         "total_pages": result["total_pages"],
         "page_number": result["page_number"],
-        "copies": bool(items_are_new_copies(items, rows)),
+        "facets": json.loads(facets_text),
+        "copies": bool(items_are_new_copies(items, rows)) if check_copies else True,
     }, None
 
 
@@ -263,12 +335,36 @@ def inject_rows(case, rows):
     return rows
 
 
+def inject_request(case, request):
+    """Runner-side construction of values JSON cannot carry (cyclic where nodes)."""
+    injection = case.get("inject")
+    if injection == "where_self_not":
+        node = {"not": None}
+        node["not"] = node
+        request["where"] = node
+    elif injection == "where_self_and":
+        children = []
+        node = {"and": children}
+        children.append(node)
+        request["where"] = node
+    elif injection == "where_self_or":
+        node = {"or": [{"field": "id", "op": "eq", "value": "id-2"}]}
+        node["or"].append(node)
+        request["where"] = node
+    elif injection == "where_deep_chain_500":
+        node = {"field": "id", "op": "eq", "value": "id-2"}
+        for _ in range(500):
+            node = {"not": node}
+        request["where"] = node
+    return request
+
+
 def run_scenario(case):
     rows = case["rows"]
     base_request = case["request"]
     record = {
         "id": case["id"], "status": "ok", "pages": [], "cursors": [], "prevs": [],
-        "metas": [], "copies": [], "mutated": False, "too_many": False,
+        "metas": [], "facets": [], "copies": [], "mutated": False, "too_many": False,
     }
     cursor = None
     for page_index in range(case["max_pages"]):
@@ -300,6 +396,7 @@ def run_scenario(case):
             "total_pages": parsed["total_pages"],
             "page_number": parsed["page_number"],
         })
+        record["facets"].append(parsed["facets"])
         record["copies"].append(parsed["copies"])
         if parsed["next_cursor"] is None:
             return record
@@ -310,7 +407,7 @@ def run_scenario(case):
 
 def run_request(case):
     rows = inject_rows(case, copy.deepcopy(case["rows"]))
-    request = copy.deepcopy(case["request"])
+    request = inject_request(case, copy.deepcopy(case["request"]))
     before = (canon(rows), canon(request))
     record = {"id": case["id"], "mutated": False}
     try:
@@ -330,6 +427,7 @@ def run_request(case):
             record["total_items"] = parsed["total_items"]
             record["total_pages"] = parsed["total_pages"]
             record["page_number"] = parsed["page_number"]
+            record["facets"] = parsed["facets"]
             record["copies_ok"] = parsed["copies"]
     record["mutated"] = before != (canon(rows), canon(request))
     return record
@@ -341,7 +439,7 @@ def run_mutation(case):
     base_request = case["request"]
     record = {
         "id": case["id"], "status": "ok", "pages": [], "cursors": [], "prevs": [],
-        "metas": [], "copies": [], "mutated": False, "too_many": False,
+        "metas": [], "facets": [], "copies": [], "mutated": False, "too_many": False,
     }
     cursor = None
     for page_index in range(case["max_pages"]):
@@ -372,6 +470,7 @@ def run_mutation(case):
             "total_pages": parsed["total_pages"],
             "page_number": parsed["page_number"],
         })
+        record["facets"].append(parsed["facets"])
         record["copies"].append(parsed["copies"])
         if parsed["next_cursor"] is None:
             return record
@@ -385,49 +484,63 @@ def run_mutation(case):
 
 
 def run_large(case):
-    """Many sequential pages over a large data set without per-page deep-copy overhead."""
+    """Many sequential pages over a large data set, optionally mutating current rows."""
     rows = case["rows"]
     base_request = case["request"]
-    before_rows = canon(rows)
     record = {
         "id": case["id"], "status": "ok", "pages": [], "cursors": [], "prevs": [],
-        "metas": [], "copies": [], "mutated": False, "too_many": False,
+        "metas": [], "facets": [], "copies": [], "mutated": False, "too_many": False,
     }
     cursor = None
+    mutate_every = case.get("mutate_every")
     for page_index in range(case["max_pages"]):
         page_request = copy.deepcopy(base_request)
         if page_index > 0:
             page_request["cursor"] = cursor
         before_request = canon(page_request)
+        signature_before = row_spot_signature(rows)
         try:
             result = call_paginate(rows, page_request)
         except BaseException as exc:
             record.update(error_fields(exc))
-            record["mutated"] = record["mutated"] or before_request != canon(page_request)
+            record["mutated"] = (
+                record["mutated"]
+                or before_request != canon(page_request)
+                or row_spot_signature(rows) != signature_before
+            )
             return record
-        if before_request != canon(page_request):
+        if before_request != canon(page_request) or row_spot_signature(rows) != signature_before:
             record["mutated"] = True
-        parsed, problem = extract(result, rows)
+        parsed, problem = extract(result, rows, False)
         if problem is not None:
             record["status"] = "bad_result"
             record["error"] = problem
             return record
         record["pages"].append(parsed["items"])
-        record["cursors"].append(parsed["next_cursor"])
-        record["prevs"].append(parsed["prev_cursor"])
+        # The large run feeds cursors straight into the next call; extract has
+        # already type-checked them, so store lightweight non-None markers to
+        # avoid serialising hundreds of large cursor strings into the output.
+        record["cursors"].append("cursor" if parsed["next_cursor"] is not None else None)
+        record["prevs"].append("cursor" if parsed["prev_cursor"] is not None else None)
         record["metas"].append({
             "total_items": parsed["total_items"],
             "total_pages": parsed["total_pages"],
             "page_number": parsed["page_number"],
         })
+        record["facets"].append(parsed["facets"])
         record["copies"].append(parsed["copies"])
         if parsed["next_cursor"] is None:
             break
         cursor = parsed["next_cursor"]
+        if mutate_every and (page_index == 0 or (page_index + 1) % mutate_every == 0):
+            if case.get("mutator") == "large":
+                mutate_large_rows(rows, page_index + 1)
+            elif case.get("mutator") == "rich":
+                mutate_rich_rows(rows, page_index + 1)
+            else:
+                mutate_generic_rows(rows, page_index + 1)
     else:
         record["too_many"] = True
-    if canon(rows) != before_rows:
-        record["mutated"] = True
     return record
 
 
@@ -503,10 +616,12 @@ for case in cases:
 '''
 
 
-def _req(sort, page_size, filters=None, include_cursor=False, cursor=None):
+def _req(sort, page_size, filters=None, include_cursor=False, cursor=None, where=None):
     request = {"sort": copy.deepcopy(sort), "page_size": page_size}
     if filters is not None:
         request["filters"] = copy.deepcopy(filters)
+    if where is not None:
+        request["where"] = copy.deepcopy(where)
     if include_cursor:
         request["cursor"] = cursor
     return request
@@ -595,6 +710,44 @@ def _alternate_rows():
     ]
 
 
+def _alternate_rows_str():
+    """A different valid dataset with string created_at (replacement rows)."""
+    return [
+        {"id": "aa-3", "status": "pending", "score": 5,
+         "created_at": "2030-01-01T00:00:00", "title": "alpha", "tags": ["q"]},
+        {"id": "aa-1", "status": "closed", "score": -2,
+         "created_at": "2030-02-01T00:00:00", "meta": {"active": False, "rank": 1}},
+        {"id": "aa-2", "status": "open", "score": 12,
+         "created_at": "2030-01-15T00:00:00", "flag": True},
+        {"id": "aa-4", "status": "open", "score": 5,
+         "created_at": "2030-03-01T00:00:00", "tags": ["r", None]},
+    ]
+
+
+def _rows_where():
+    """Deterministic 18-row dataset with boundaries for every where operator."""
+    statuses = [
+        "open", "closed", "pending", "open", "closed", "open", "pending",
+        "open", "closed", "pending", "open", "closed", "open", "pending",
+        "open", "closed", "pending", "open",
+    ]
+    scores = [
+        -5, 0, 3, 5, 5, 7, 8, 10, 10, 12, 12, 15, 2, 6, 9, 4, 11, 16,
+    ]
+    rows = []
+    for index in range(18):
+        rows.append({
+            "id": "w%02d" % index,
+            "status": statuses[index],
+            "score": scores[index],
+            "created_at": "2025-01-%02dT00:00:00" % ((index % 5) + 1),
+            "title": "wrow-%d" % index,
+            "tags": ["t%d" % (index % 3), None],
+            "meta": {"active": index % 2 == 0, "rank": index % 4},
+        })
+    return rows
+
+
 def _generate_rows(rng, count, created_kind, prefix):
     rows = []
     created_strings = [
@@ -636,11 +789,39 @@ def _compare(left, right, specs):
     return 0
 
 
-def _ordered(rows, request):
+def _match_where(node, row):
+    if "and" in node:
+        return all(_match_where(child, row) for child in node["and"])
+    if "or" in node:
+        return any(_match_where(child, row) for child in node["or"])
+    if "not" in node:
+        return not _match_where(node["not"], row)
+    field = node["field"]
+    op = node["op"]
+    value = node["value"]
+    actual = row[field]
+    if op == "eq":
+        return actual == value
+    if op == "ne":
+        return actual != value
+    if op == "lt":
+        return actual < value
+    if op == "le":
+        return actual <= value
+    if op == "gt":
+        return actual > value
+    if op == "ge":
+        return actual >= value
+    if op == "in":
+        return actual in value
+    if op == "not_in":
+        return actual not in value
+    raise ValueError("unknown where op in oracle: " + repr(op))
+
+
+def _selected(rows, request):
     filters = request.get("filters") or {}
-    specs = [(item["field"], item["direction"]) for item in request["sort"]]
-    if "id" not in {field for field, _ in specs}:
-        specs.append(("id", "asc"))
+    where = request.get("where")
     selected = []
     for row in rows:
         if "status" in filters and row["status"] != filters["status"]:
@@ -653,9 +834,27 @@ def _ordered(rows, request):
             continue
         if "max_score" in filters and row["score"] > filters["max_score"]:
             continue
+        if where is not None and not _match_where(where, row):
+            continue
         selected.append(row)
+    return selected
+
+
+def _ordered(rows, request):
+    specs = [(item["field"], item["direction"]) for item in request["sort"]]
+    if "id" not in {field for field, _ in specs}:
+        specs.append(("id", "asc"))
+    selected = _selected(rows, request)
     selected.sort(key=cmp_to_key(lambda left, right: _compare(left, right, specs)))
     return selected
+
+
+def _expected_facets(rows, request):
+    counts = {}
+    for row in _selected(rows, request):
+        status = row["status"]
+        counts[status] = counts.get(status, 0) + 1
+    return {key: counts[key] for key in sorted(counts)}
 
 
 def _expected_pages(rows, request):
@@ -682,6 +881,52 @@ def _canonical(value):
     return json.dumps(
         value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
     )
+
+
+def _random_where(rng, rows, created_kind, prefix):
+    """Generate a deterministic, valid where predicate using values from rows."""
+    ids = [row["id"] for row in rows] or [prefix + "-000", prefix + "-001"]
+    statuses = sorted({row["status"] for row in rows}) or ["open", "closed"]
+    scores = sorted({row["score"] for row in rows}) or [-1, 0, 3, 7]
+    created = sorted({row["created_at"] for row in rows}) or (
+        [0, 1, 5, 10] if created_kind == "int" else ["2025-01-01", "2025-01-02"]
+    )
+
+    def scalar(field):
+        if field == "id":
+            return rng.choice(ids)
+        if field == "status":
+            return rng.choice(statuses)
+        if field == "score":
+            return rng.choice(scores)
+        return rng.choice(created)
+
+    def condition():
+        field = rng.choice(["id", "status", "score", "created_at"])
+        op = rng.choice(["eq", "ne", "lt", "le", "gt", "ge", "in", "not_in"])
+        if op in ("in", "not_in"):
+            values = [scalar(field) for _ in range(rng.randint(1, 4))]
+            if rng.random() < 0.4:
+                values.append(rng.choice(values))
+            if rng.random() < 0.5:
+                rng.shuffle(values)
+            return {"field": field, "op": op, "value": values}
+        return {"field": field, "op": op, "value": scalar(field)}
+
+    def node(depth):
+        if depth >= 3 or rng.random() < 0.55:
+            return condition()
+        kind = rng.choice(["and", "or", "not"])
+        if kind == "not":
+            return {"not": node(depth + 1)}
+        children = [node(depth + 1) for _ in range(rng.randint(1, 3))]
+        if rng.random() < 0.3 and children:
+            children.append(rng.choice(children))
+        if rng.random() < 0.4:
+            rng.shuffle(children)
+        return {kind: children}
+
+    return node(1)
 
 
 def _random_scenarios(rng, count):
@@ -716,6 +961,8 @@ def _random_scenarios(rng, count):
             filters["status_in"] = members
         if filters:
             request["filters"] = filters
+        if rng.random() < 0.6:
+            request["where"] = _random_where(rng, rows, created_kind, f"rq{index}")
         if rng.random() < 0.25:
             request["cursor"] = None
         page_count = len(_expected_pages(rows, request))
@@ -921,6 +1168,131 @@ def _valid_scenarios(trusted_rows, trusted_request):
         _req([{"field": "id", "direction": "asc"}], 4),
     )
     add("trusted_fixture", copy.deepcopy(trusted_rows), copy.deepcopy(trusted_request))
+
+    where_sort = [
+        {"field": "score", "direction": "desc"},
+        {"field": "created_at", "direction": "asc"},
+    ]
+    add("where_basic_multi_page", _rows_where(), _req(where_sort, 3, where={
+        "and": [
+            {"field": "score", "op": "ge", "value": 5},
+            {"field": "status", "op": "ne", "value": "closed"},
+        ],
+    }))
+    add("where_in_not_in", _rows_where(), _req(where_sort, 2, where={
+        "and": [
+            {"field": "status", "op": "in", "value": ["pending", "open", "open"]},
+            {"field": "id", "op": "not_in", "value": ["w03", "w05", "w07"]},
+            {"field": "score", "op": "in", "value": [5, 7, 10, 12, 16]},
+        ],
+    }))
+    add("where_in_normalized_dup_order", _rows_where(), _req(where_sort, 2, where={
+        "and": [
+            {"field": "status", "op": "in", "value": ["pending", "open", "open"]},
+            {"field": "score", "op": "ge", "value": 3},
+        ],
+    }))
+    add("where_in_canonical", _rows_where(), _req(where_sort, 2, where={
+        "and": [
+            {"field": "status", "op": "in", "value": ["open", "pending"]},
+            {"field": "score", "op": "ge", "value": 3},
+        ],
+    }))
+    add("where_combinators_nested", _rows_where(), _req(where_sort, 3, where={
+        "or": [
+            {"and": [
+                {"field": "score", "op": "gt", "value": 2},
+                {"not": {"field": "created_at", "op": "gt", "value": "2025-01-03T00:00:00"}},
+            ]},
+            {"and": [
+                {"field": "status", "op": "eq", "value": "closed"},
+                {"field": "score", "op": "le", "value": 10},
+            ]},
+        ],
+    }))
+    add("where_depth_four_exact", _rows_where(), _req(where_sort, 2, where={
+        "and": [{"not": {"or": [
+            {"field": "score", "op": "le", "value": 5},
+            {"field": "status", "op": "eq", "value": "pending"},
+        ]}}],
+    }))
+    true_conditions = [
+        {"field": "score", "op": "ge", "value": -100} for _ in range(31)
+    ]
+    sixty_four_where = {
+        "and": true_conditions + [
+            {"and": true_conditions + [
+                {"and": [
+                    {"field": "id", "op": "ge", "value": "w05"},
+                    {"field": "score", "op": "le", "value": 15},
+                ]},
+            ]},
+        ],
+    }
+    add("where_64_conditions_exact", _rows_where(), _req(where_sort, 5, where=sixty_four_where))
+    add("where_created_at_str", _rows_where(), _req(where_sort, 2, where={
+        "and": [
+            {"field": "created_at", "op": "ge", "value": "2025-01-02T00:00:00"},
+            {"field": "created_at", "op": "lt", "value": "2025-01-05T00:00:00"},
+        ],
+    }))
+    int_where_rows = _generate_rows(random.Random(8101), 12, "int", "wci")
+    add("where_created_at_int", int_where_rows, _req(where_sort, 2, where={
+        "and": [
+            {"field": "created_at", "op": "ge", "value": 0},
+            {"field": "created_at", "op": "lt", "value": 12},
+        ],
+    }))
+    add("where_created_at_int_in", int_where_rows, _req(where_sort, 2, where={
+        "and": [
+            {"field": "created_at", "op": "in", "value": [2, -1, 0, 2]},
+            {"field": "score", "op": "ne", "value": 7},
+        ],
+    }))
+    add("where_with_filters", _rows_where(), _req(where_sort, 2, filters={
+        "status_in": ["open", "pending"], "min_score": 2, "max_score": 14,
+    }, where={
+        "or": [
+            {"field": "id", "op": "not_in", "value": ["w03", "w09"]},
+            {"field": "score", "op": "le", "value": 4},
+        ],
+    }))
+    add("where_no_match", _rows_where(), _req(where_sort, 3, where={
+        "field": "status", "op": "eq", "value": "archived",
+    }))
+    add("where_empty_rows_created_at", [], _req(where_sort, 3, where={
+        "field": "created_at", "op": "lt", "value": 10,
+    }))
+    add("where_single_condition_root", _rows_where(), _req(where_sort, 3, where={
+        "field": "score", "op": "ge", "value": 7,
+    }))
+    add("where_not_single", _rows_where(), _req(where_sort, 3, where={
+        "not": {"field": "status", "op": "eq", "value": "open"},
+    }))
+    add("where_one_child_and", _rows_where(), _req(where_sort, 3, where={
+        "and": [{"field": "score", "op": "ge", "value": 7}],
+    }))
+    add("where_combinator_canonical", _rows_where(), _req(where_sort, 2, where={
+        "or": [
+            {"field": "status", "op": "eq", "value": "pending"},
+            {"field": "score", "op": "ge", "value": 10},
+        ],
+    }))
+    add("where_combinator_normalized_source", _rows_where(), _req(where_sort, 2, where={
+        "or": [
+            {"field": "score", "op": "ge", "value": 10},
+            {"field": "status", "op": "eq", "value": "pending"},
+            {"field": "status", "op": "eq", "value": "pending"},
+        ],
+    }))
+    add("snapshot_where_rich", _snapshot_rows(), _req(where_sort, 2, filters={
+        "status_not": "pending",
+    }, where={
+        "or": [
+            {"field": "status", "op": "eq", "value": "open"},
+            {"field": "score", "op": "ge", "value": 10},
+        ],
+    }))
     scenarios.extend(_random_scenarios(random.Random(7707), 10))
     return scenarios
 
@@ -1123,6 +1495,182 @@ def _invalid_requests():
     add("row_extra_bytes", inject="extra_bytes")
     add("row_extra_nested_set", inject="nested_set")
     add("row_nonstring_key", inject="row_nonstring_key")
+
+    # ---- where predicate validation -------------------------------------
+    int_rows = copy.deepcopy(base_rows)
+    for number, row in enumerate(int_rows):
+        row["created_at"] = number
+    cond_id = {"field": "id", "op": "eq", "value": "id-2"}
+    cond_score = {"field": "score", "op": "ge", "value": 1}
+
+    def req_where(where):
+        request = req_with()
+        request["where"] = copy.deepcopy(where)
+        return request
+
+    add("where_none", request=req_where(None))
+    add("where_list", request=req_where([]))
+    add("where_string", request=req_where("score"))
+    add("where_bool", request=req_where(True))
+    add("where_int", request=req_where(5))
+    add("where_empty_dict", request=req_where({}))
+    add("where_missing_all_keys", request=req_where({"op": "eq", "value": "x"}))
+    add("where_condition_unknown_field", request=req_where(
+        {"field": "title", "op": "eq", "value": "x"}))
+    add("where_condition_field_case", request=req_where(
+        {"field": "ID", "op": "eq", "value": "x"}))
+    add("where_condition_field_nonstring", request=req_where(
+        {"field": 7, "op": "eq", "value": "x"}))
+    add("where_condition_unknown_op", request=req_where(
+        {"field": "id", "op": "exists", "value": "x"}))
+    add("where_condition_op_case", request=req_where(
+        {"field": "id", "op": "EQ", "value": "x"}))
+    add("where_condition_op_nonstring", request=req_where(
+        {"field": "id", "op": 1, "value": "x"}))
+    add("where_condition_missing_field", request=req_where({"op": "eq", "value": "x"}))
+    add("where_condition_missing_op", request=req_where({"field": "id", "value": "x"}))
+    add("where_condition_missing_value", request=req_where({"field": "id", "op": "eq"}))
+    add("where_condition_extra_key", request=req_where(
+        {"field": "id", "op": "eq", "value": "x", "extra": True}))
+    add("where_id_value_empty", request=req_where(
+        {"field": "id", "op": "eq", "value": ""}))
+    add("where_id_value_int", request=req_where(
+        {"field": "id", "op": "eq", "value": 5}))
+    add("where_id_value_bool", request=req_where(
+        {"field": "id", "op": "eq", "value": True}))
+    add("where_id_value_none", request=req_where(
+        {"field": "id", "op": "eq", "value": None}))
+    add("where_id_value_list", request=req_where(
+        {"field": "id", "op": "eq", "value": ["id-2"]}))
+    add("where_status_value_empty", request=req_where(
+        {"field": "status", "op": "ne", "value": ""}))
+    add("where_status_value_int", request=req_where(
+        {"field": "status", "op": "eq", "value": 5}))
+    add("where_status_value_none", request=req_where(
+        {"field": "status", "op": "eq", "value": None}))
+    add("where_score_value_bool", request=req_where(
+        {"field": "score", "op": "eq", "value": True}))
+    add("where_score_value_float", request=req_where(
+        {"field": "score", "op": "gt", "value": 2.5}))
+    add("where_score_value_string", request=req_where(
+        {"field": "score", "op": "gt", "value": "5"}))
+    add("where_score_value_none", request=req_where(
+        {"field": "score", "op": "eq", "value": None}))
+    add("where_score_value_list", request=req_where(
+        {"field": "score", "op": "eq", "value": [5]}))
+    add("where_score_value_dict", request=req_where(
+        {"field": "score", "op": "eq", "value": {"v": 5}}))
+    add("where_created_at_value_bool", request=req_where(
+        {"field": "created_at", "op": "lt", "value": True}))
+    add("where_created_at_value_none", request=req_where(
+        {"field": "created_at", "op": "lt", "value": None}))
+    add("where_created_at_value_float", request=req_where(
+        {"field": "created_at", "op": "lt", "value": 2.0}))
+    add("where_created_at_value_empty", request=req_where(
+        {"field": "created_at", "op": "lt", "value": ""}))
+    add("where_created_at_value_list", request=req_where(
+        {"field": "created_at", "op": "eq", "value": ["2025-01-01"]}))
+    add("where_created_at_int_value_on_str_rows", request=req_where(
+        {"field": "created_at", "op": "ge", "value": 5}))
+    add("where_created_at_str_value_on_int_rows", request=req_where(
+        {"field": "created_at", "op": "ge", "value": "5"}), rows=int_rows)
+    add("where_in_value_string", request=req_where(
+        {"field": "status", "op": "in", "value": "open"}))
+    add("where_in_value_int", request=req_where(
+        {"field": "status", "op": "in", "value": 5}))
+    add("where_in_value_dict", request=req_where(
+        {"field": "status", "op": "in", "value": {"open": True}}))
+    add("where_in_value_bool", request=req_where(
+        {"field": "score", "op": "in", "value": True}))
+    add("where_in_value_none", request=req_where(
+        {"field": "score", "op": "in", "value": None}))
+    add("where_not_in_value_string", request=req_where(
+        {"field": "id", "op": "not_in", "value": "id-2"}))
+    add("where_in_empty_list", request=req_where(
+        {"field": "status", "op": "in", "value": []}))
+    add("where_not_in_empty_list", request=req_where(
+        {"field": "score", "op": "not_in", "value": []}))
+    add("where_in_too_many", request=req_where(
+        {"field": "score", "op": "in", "value": list(range(17))}))
+    add("where_in_too_many_with_duplicates", request=req_where(
+        {"field": "status", "op": "in", "value": ["open"] * 17}))
+    add("where_in_status_empty_element", request=req_where(
+        {"field": "status", "op": "in", "value": ["open", ""]}))
+    add("where_in_status_int_element", request=req_where(
+        {"field": "status", "op": "in", "value": ["open", 5]}))
+    add("where_in_id_bool_element", request=req_where(
+        {"field": "id", "op": "in", "value": ["id-2", True]}))
+    add("where_in_id_none_element", request=req_where(
+        {"field": "id", "op": "not_in", "value": ["id-2", None]}))
+    add("where_in_id_list_element", request=req_where(
+        {"field": "id", "op": "in", "value": ["id-2", ["id-1"]]}))
+    add("where_in_id_dict_element", request=req_where(
+        {"field": "id", "op": "in", "value": ["id-2", {"a": 1}]}))
+    add("where_in_score_bool_element", request=req_where(
+        {"field": "score", "op": "in", "value": [1, True]}))
+    add("where_in_score_float_element", request=req_where(
+        {"field": "score", "op": "in", "value": [1, 2.0]}))
+    add("where_in_score_string_element", request=req_where(
+        {"field": "score", "op": "in", "value": [1, "2"]}))
+    add("where_in_score_none_element", request=req_where(
+        {"field": "score", "op": "in", "value": [1, None]}))
+    add("where_in_created_at_mixed_types", request=req_where(
+        {"field": "created_at", "op": "in", "value": ["2025-01-01", 5]}))
+    add("where_in_created_at_mixed_types_empty_rows", request=req_where(
+        {"field": "created_at", "op": "in", "value": [1, "2"]}), rows=[])
+    add("where_in_created_at_int_list_on_str_rows", request=req_where(
+        {"field": "created_at", "op": "in", "value": [1, 2]}))
+    add("where_in_created_at_str_list_on_int_rows", request=req_where(
+        {"field": "created_at", "op": "not_in", "value": ["1", "2"]}), rows=int_rows)
+    add("where_and_not_list", request=req_where({"and": cond_id}))
+    add("where_and_none", request=req_where({"and": None}))
+    add("where_and_string", request=req_where({"and": "x"}))
+    add("where_and_bool", request=req_where({"and": True}))
+    add("where_and_empty_list", request=req_where({"and": []}))
+    add("where_and_33_children", request=req_where({"and": [cond_score] * 33}))
+    add("where_or_not_list", request=req_where({"or": cond_id}))
+    add("where_or_empty_list", request=req_where({"or": []}))
+    add("where_or_33_children", request=req_where({"or": [cond_id] * 33}))
+    add("where_and_child_not_dict", request=req_where({"and": [cond_score, 5]}))
+    add("where_or_child_not_dict", request=req_where({"or": [cond_score, [cond_id]]}))
+    add("where_not_list", request=req_where({"not": []}))
+    add("where_not_none", request=req_where({"not": None}))
+    add("where_not_string", request=req_where({"not": "x"}))
+    add("where_not_bool", request=req_where({"not": True}))
+    add("where_not_int", request=req_where({"not": 1}))
+    add("where_not_list_wrapping_condition", request=req_where({"not": [cond_id]}))
+    add("where_combinator_extra_key", request=req_where(
+        {"and": [cond_id], "extra": 1}))
+    add("where_combinator_two_keys", request=req_where(
+        {"and": [cond_id], "or": [cond_score]}))
+    add("where_combinator_and_not", request=req_where(
+        {"and": [cond_id], "not": cond_score}))
+    add("where_combinator_field_key", request=req_where(
+        {"and": [cond_id], "field": "id"}))
+    add("where_combinator_not_extra_key", request=req_where({"not": cond_id, "extra": 1}))
+
+    too_many_conditions = {
+        "and": [{"field": "score", "op": "ge", "value": -100}] * 31 + [
+            {"and": [{"field": "score", "op": "ge", "value": -100}] * 31 + [
+                {"and": [
+                    {"field": "score", "op": "ge", "value": -100},
+                    {"field": "score", "op": "ge", "value": -100},
+                    {"field": "score", "op": "ge", "value": -100},
+                ]},
+            ]},
+        ],
+    }
+    add("where_too_many_conditions_65", request=req_where(too_many_conditions))
+    add("where_depth_5_not", request=req_where(
+        {"not": {"not": {"not": {"not": cond_id}}}}))
+    add("where_depth_5_and_or", request=req_where(
+        {"and": [{"or": [{"not": {"and": [cond_score]}}]}]}))
+    add("where_cyclic_self_not", request=req_where(cond_id), inject="where_self_not")
+    add("where_cyclic_self_and", request=req_where(cond_id), inject="where_self_and")
+    add("where_cyclic_self_or", request=req_where(cond_id), inject="where_self_or")
+    add("where_deep_chain_500", request=req_where(cond_id), inject="where_deep_chain_500")
+    add("where_unknown_request_key_typo", request=req_with(
+        wher={"field": "id", "op": "eq", "value": "x"}))
     return cases
 
 
@@ -1246,12 +1794,15 @@ def _check_scenario(record, case):
     if record.get("too_many") is True:
         return False, "next_cursor never became None within the page bound"
     expected = _expected_pages(case["rows"], case["request"])
+    expected_facets = _expected_facets(case["rows"], case["request"])
     pages = record.get("pages")
     cursors = record.get("cursors")
     prevs = record.get("prevs")
     metas = record.get("metas")
+    facets = record.get("facets")
     copies = record.get("copies")
-    if not all(isinstance(value, list) for value in (pages, cursors, prevs, metas, copies)):
+    if not all(isinstance(value, list)
+               for value in (pages, cursors, prevs, metas, facets, copies)):
         return False, "malformed driver result"
     if len(pages) != len(expected):
         return False, f"expected {len(expected)} pages, got {len(pages)}"
@@ -1259,7 +1810,8 @@ def _check_scenario(record, case):
     total_items = sum(len(chunk) for chunk in expected)
     total_pages = 0 if total_items == 0 else (total_items + page_size - 1) // page_size
     if len(cursors) != len(pages) or len(prevs) != len(pages) or \
-            len(metas) != len(pages) or len(copies) != len(pages):
+            len(metas) != len(pages) or len(facets) != len(pages) or \
+            len(copies) != len(pages):
         return False, "malformed page records"
     for index, (page, chunk) in enumerate(zip(pages, expected)):
         page_number = index + 1
@@ -1278,6 +1830,11 @@ def _check_scenario(record, case):
         problem = _meta_problem(metas[index], expected_meta, page_number)
         if problem is not None:
             return False, problem
+        if _canonical(facets[index]) != _canonical(expected_facets):
+            return False, (
+                f"page {page_number} facets {facets[index]!r} do not match "
+                f"the frozen snapshot facets {expected_facets!r}"
+            )
         problem = _cursor_problem(cursors[index], prevs[index], index, len(pages), page_number)
         if problem is not None:
             return False, problem
@@ -1289,7 +1846,7 @@ def _check_scenario(record, case):
 
 
 def _check_record_page(record, expected, page_index, page_size, expect_next,
-                       expected_meta=None):
+                       expected_meta=None, expected_facets=None):
     """Check one page of a multi-call driver record at page_index (0-based)."""
     if record is None:
         return False, "no result was produced"
@@ -1311,8 +1868,9 @@ def _check_record_page(record, expected, page_index, page_size, expect_next,
     cursors = record.get("cursors")
     prevs = record.get("prevs")
     metas = record.get("metas")
+    facets = record.get("facets")
     if not all(isinstance(value, list) and len(value) > page_index
-               for value in (cursors, prevs, metas)):
+               for value in (cursors, prevs, metas, facets)):
         return False, "malformed page records"
     cursor = cursors[page_index]
     prev_cursor = prevs[page_index]
@@ -1330,6 +1888,12 @@ def _check_record_page(record, expected, page_index, page_size, expect_next,
         problem = _meta_problem(metas[page_index], expected_meta, page_index + 1)
         if problem is not None:
             return False, problem
+    if expected_facets is not None and \
+            _canonical(facets[page_index]) != _canonical(expected_facets):
+        return False, (
+            f"page {page_index + 1} facets {facets[page_index]!r} do not match "
+            f"the original snapshot facets {expected_facets!r}"
+        )
     copies = record.get("copies")
     if not isinstance(copies, list) or len(copies) <= page_index or not copies[page_index]:
         return False, "items must be new dict copies rather than row objects"
@@ -1337,7 +1901,7 @@ def _check_record_page(record, expected, page_index, page_size, expect_next,
 
 
 def _check_ok_page(record, expected_items, page_size, require_next,
-                   require_prev=False, expected_meta=None):
+                   require_prev=False, expected_meta=None, expected_facets=None):
     if record is None:
         return False, "no result was produced"
     if record.get("status") != "ok":
@@ -1370,6 +1934,12 @@ def _check_ok_page(record, expected_items, page_size, require_next,
             return False, "expected a nonempty prev_cursor because earlier records exist"
     elif prev_cursor is not None:
         return False, "the first snapshot page must return prev_cursor=None"
+    if expected_facets is not None and \
+            _canonical(record.get("facets")) != _canonical(expected_facets):
+        return False, (
+            f"returned facets {record.get('facets')!r} do not match "
+            f"the frozen snapshot facets {expected_facets!r}"
+        )
     if expected_meta is not None:
         meta = {
             "total_items": record.get("total_items"),
@@ -1404,6 +1974,7 @@ def _check_walk(record, case, expected, page_indices):
     page_size = case["request"]["page_size"]
     total_items = sum(len(chunk) for chunk in expected)
     total_pages = 0 if total_items == 0 else (total_items + page_size - 1) // page_size
+    expected_facets = _expected_facets(case["rows"], case["request"])
     for number, (step, page_index) in enumerate(zip(steps, page_indices), 1):
         if _canonical(step.get("items")) != _canonical(expected[page_index]):
             return False, (
@@ -1411,6 +1982,11 @@ def _check_walk(record, case, expected, page_indices):
             )
         if step.get("copies") is not True:
             return False, "items must be new dict copies rather than original row objects"
+        if _canonical(step.get("facets")) != _canonical(expected_facets):
+            return False, (
+                f"walk step {number} facets {step.get('facets')!r} do not match "
+                f"the frozen snapshot facets {expected_facets!r}"
+            )
         expected_meta = {
             "total_items": total_items,
             "total_pages": total_pages,
@@ -1527,6 +2103,40 @@ _PROBE_SPECS = [
     ("prev_reused_same_page_again", "goal", "ok"),
     ("prev_meta_after_rows_emptied", "goal", "ok"),
     ("prev_status_in_order_duplicates_equivalent", "goal", "ok"),
+    ("cursor_where_added", "constraint", "error"),
+    ("cursor_where_removed", "constraint", "error"),
+    ("cursor_where_changed_field", "constraint", "error"),
+    ("cursor_where_changed_op", "constraint", "error"),
+    ("cursor_where_changed_value", "constraint", "error"),
+    ("cursor_where_changed_scalar_to_in", "constraint", "error"),
+    ("cursor_where_added_condition", "constraint", "error"),
+    ("cursor_where_combinator_changed", "constraint", "error"),
+    ("cursor_where_not_removed", "constraint", "error"),
+    ("cursor_where_nested_structure_changed", "constraint", "error"),
+    ("cursor_where_in_changed_member", "constraint", "error"),
+    ("cursor_where_in_changed_to_not_in", "constraint", "error"),
+    ("cursor_where_single_and_not_collapsed", "constraint", "error"),
+    ("cursor_where_not_not_collapsed", "constraint", "error"),
+    ("cursor_where_and_nested_not_flattened", "constraint", "error"),
+    ("prev_where_changed_value", "constraint", "error"),
+    ("prev_where_removed", "constraint", "error"),
+    ("prev_where_in_changed_member", "constraint", "error"),
+    ("prev_where_combinator_changed", "constraint", "error"),
+    ("where_in_order_duplicates_equivalent", "goal", "ok"),
+    ("where_in_normalized_source_equivalent", "goal", "ok"),
+    ("where_and_order_equivalent", "goal", "ok"),
+    ("where_combinator_order_duplicates_equivalent", "goal", "ok"),
+    ("where_combinator_normalized_source_equivalent", "goal", "ok"),
+    ("where_or_duplicate_dedup_equivalent", "goal", "ok"),
+    ("where_condition_key_order_equivalent", "goal", "ok"),
+    ("where_in_condition_key_order_equivalent", "goal", "ok"),
+    ("where_cursor_rows_replaced_valid_dataset", "goal", "ok"),
+    ("where_cursor_rows_emptied", "goal", "ok"),
+    ("where_cursor_meta_after_rows_replaced", "goal", "ok"),
+    ("where_created_at_int_cursor_current_rows_str_kind", "goal", "ok"),
+    ("where_created_at_str_cursor_current_rows_int_kind", "goal", "ok"),
+    ("where_prev_from_first_page_next_cursor", "goal", "ok"),
+    ("where_prev_meta_after_rows_emptied", "goal", "ok"),
 ]
 _PROBE_KINDS = {probe_id: kind for probe_id, kind, _ in _PROBE_SPECS}
 
@@ -1574,6 +2184,77 @@ def _build_cursor_probes(records, scenario_map):
     if any(not (isinstance(cursor, str) and cursor != "") for cursor in
            (p_base_p1, p_base_p2, p_filter_p2, p_status_p1)):
         return None
+    where_base = scenario_map["where_basic_multi_page"]
+    where_in_case = scenario_map["where_in_normalized_dup_order"]
+    where_in_canon = scenario_map["where_in_canonical"]
+    where_comb_src = scenario_map["where_combinator_normalized_source"]
+    where_comb_canon = scenario_map["where_combinator_canonical"]
+    where_single = scenario_map["where_single_condition_root"]
+    where_not_case = scenario_map["where_not_single"]
+    where_one = scenario_map["where_one_child_and"]
+    where_int_case = scenario_map["where_created_at_int"]
+    where_str_case = scenario_map["where_created_at_str"]
+    c_where = _first_next_cursor(records.get(where_base["id"]))
+    c_where_in = _first_next_cursor(records.get(where_in_case["id"]))
+    c_where_in_canon = _first_next_cursor(records.get(where_in_canon["id"]))
+    c_comb = _first_next_cursor(records.get(where_comb_src["id"]))
+    c_comb_canon = _first_next_cursor(records.get(where_comb_canon["id"]))
+    c_single = _first_next_cursor(records.get(where_single["id"]))
+    c_not = _first_next_cursor(records.get(where_not_case["id"]))
+    c_one = _first_next_cursor(records.get(where_one["id"]))
+    c_where_int = _first_next_cursor(records.get(where_int_case["id"]))
+    c_where_str = _first_next_cursor(records.get(where_str_case["id"]))
+    if None in (c_where, c_where_in, c_where_in_canon, c_comb, c_comb_canon,
+                c_single, c_not, c_one, c_where_int, c_where_str):
+        return None
+    prevs_where = _scenario_prevs(records.get(where_base["id"]))
+    prevs_where_in = _scenario_prevs(records.get(where_in_case["id"]))
+    if prevs_where is None or len(prevs_where) < 2:
+        return None
+    if prevs_where_in is None or len(prevs_where_in) < 2:
+        return None
+    p_where_p1 = prevs_where[1]
+    p_where_in_p1 = prevs_where_in[1]
+    if any(not (isinstance(cursor, str) and cursor != "") for cursor in
+           (p_where_p1, p_where_in_p1)):
+        return None
+    expected_where = _expected_pages(where_base["rows"], where_base["request"])
+    expected_where_in = _expected_pages(where_in_case["rows"], where_in_case["request"])
+    expected_where_in_canon = _expected_pages(
+        where_in_canon["rows"], where_in_canon["request"])
+    expected_comb = _expected_pages(where_comb_src["rows"], where_comb_src["request"])
+    expected_comb_canon = _expected_pages(
+        where_comb_canon["rows"], where_comb_canon["request"])
+    expected_single = _expected_pages(where_single["rows"], where_single["request"])
+    expected_where_int = _expected_pages(
+        where_int_case["rows"], where_int_case["request"])
+    expected_where_str = _expected_pages(
+        where_str_case["rows"], where_str_case["request"])
+    if min(len(expected_where), len(expected_where_in), len(expected_where_in_canon),
+           len(expected_comb), len(expected_comb_canon), len(expected_single),
+           len(expected_where_int), len(expected_where_str)) < 2:
+        return None
+    facets_where = _expected_facets(where_base["rows"], where_base["request"])
+    facets_where_in = _expected_facets(where_in_case["rows"], where_in_case["request"])
+    facets_where_in_canon = _expected_facets(
+        where_in_canon["rows"], where_in_canon["request"])
+    facets_comb = _expected_facets(where_comb_src["rows"], where_comb_src["request"])
+    facets_comb_canon = _expected_facets(
+        where_comb_canon["rows"], where_comb_canon["request"])
+    facets_single = _expected_facets(where_single["rows"], where_single["request"])
+    facets_where_int = _expected_facets(where_int_case["rows"], where_int_case["request"])
+    facets_where_str = _expected_facets(where_str_case["rows"], where_str_case["request"])
+    meta_where_1 = _expected_meta(where_base["rows"], where_base["request"], 1)
+    meta_where_2 = _expected_meta(where_base["rows"], where_base["request"], 2)
+    meta_where_in_2 = _expected_meta(where_in_case["rows"], where_in_case["request"], 2)
+    meta_where_in_canon_2 = _expected_meta(
+        where_in_canon["rows"], where_in_canon["request"], 2)
+    meta_comb_2 = _expected_meta(where_comb_src["rows"], where_comb_src["request"], 2)
+    meta_comb_canon_2 = _expected_meta(
+        where_comb_canon["rows"], where_comb_canon["request"], 2)
+    meta_single_2 = _expected_meta(where_single["rows"], where_single["request"], 2)
+    meta_where_int_2 = _expected_meta(where_int_case["rows"], where_int_case["request"], 2)
+    meta_where_str_2 = _expected_meta(where_str_case["rows"], where_str_case["request"], 2)
     expected_base = _expected_pages(base["rows"], base["request"])
     expected_filtered = _expected_pages(filtered["rows"], filtered["request"])
     expected_integer = _expected_pages(integer["rows"], integer["request"])
@@ -1599,14 +2280,18 @@ def _build_cursor_probes(records, scenario_map):
             probe["inject"] = inject
         return probe
 
-    def ok_probe(probe_id, rows, request, expected_items, size, meta):
-        return {
+    def ok_probe(probe_id, rows, request, expected_items, size, meta,
+                 expected_facets=None):
+        probe = {
             "id": probe_id, "rows": rows, "request": request, "expect": "ok",
             "expected_items": expected_items, "page_size": size,
             "expected_meta": meta,
             "require_prev": meta["page_number"] > 1,
             "require_next": meta["page_number"] < meta["total_pages"],
         }
+        if expected_facets is not None:
+            probe["expected_facets"] = expected_facets
+        return probe
 
     meta_base_1 = _expected_meta(base["rows"], base["request"], 1)
     meta_base_2 = _expected_meta(base["rows"], base["request"], 2)
@@ -1943,6 +2628,203 @@ def _build_cursor_probes(records, scenario_map):
     probes.append(ok_probe(
         "prev_status_in_order_duplicates_equivalent", _alternate_rows(), request,
         expected_status[0], status_in_case["request"]["page_size"], meta_status_1))
+
+    # ---- where predicate binding probes --------------------------------
+    page_size_where = where_base["request"]["page_size"]
+    page_size_in = where_in_case["request"]["page_size"]
+    page_size_comb = where_comb_src["request"]["page_size"]
+    page_size_single = where_single["request"]["page_size"]
+    page_size_int = where_int_case["request"]["page_size"]
+    page_size_str = where_str_case["request"]["page_size"]
+
+    request = fresh_request(base, c_base)
+    request["where"] = {"field": "status", "op": "eq", "value": "open"}
+    probes.append(error_probe(
+        "cursor_where_added", copy.deepcopy(base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request.pop("where", None)
+    probes.append(error_probe(
+        "cursor_where_removed", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request["where"]["and"][1] = {"field": "id", "op": "ne", "value": "closed"}
+    probes.append(error_probe(
+        "cursor_where_changed_field", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request["where"]["and"][0]["op"] = "gt"
+    probes.append(error_probe(
+        "cursor_where_changed_op", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request["where"]["and"][0]["value"] = 6
+    probes.append(error_probe(
+        "cursor_where_changed_value", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request["where"]["and"][0] = {"field": "score", "op": "in", "value": [5]}
+    probes.append(error_probe(
+        "cursor_where_changed_scalar_to_in", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request["where"]["and"].append({"field": "score", "op": "le", "value": 100})
+    probes.append(error_probe(
+        "cursor_where_added_condition", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    request["where"] = {"or": request["where"]["and"]}
+    probes.append(error_probe(
+        "cursor_where_combinator_changed", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_not_case, c_not)
+    request["where"] = request["where"]["not"]
+    probes.append(error_probe(
+        "cursor_where_not_removed", copy.deepcopy(where_not_case["rows"]), request))
+
+    request = fresh_request(where_base, c_where)
+    conditions = request["where"]["and"]
+    request["where"] = {"and": [conditions[0], {"and": [conditions[1]]}]}
+    probes.append(error_probe(
+        "cursor_where_nested_structure_changed", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_in_case, c_where_in)
+    request["where"]["and"][0]["value"] = ["pending", "open", "closed"]
+    probes.append(error_probe(
+        "cursor_where_in_changed_member", copy.deepcopy(where_in_case["rows"]), request))
+
+    request = fresh_request(where_in_case, c_where_in)
+    request["where"]["and"][0]["op"] = "not_in"
+    probes.append(error_probe(
+        "cursor_where_in_changed_to_not_in", copy.deepcopy(where_in_case["rows"]), request))
+
+    request = fresh_request(where_single, c_single)
+    request["where"] = {"and": [request["where"]]}
+    probes.append(error_probe(
+        "cursor_where_single_and_not_collapsed", copy.deepcopy(where_single["rows"]), request))
+
+    request = fresh_request(where_not_case, c_not)
+    request["where"] = {"not": request["where"]}
+    probes.append(error_probe(
+        "cursor_where_not_not_collapsed", copy.deepcopy(where_not_case["rows"]), request))
+
+    request = fresh_request(where_one, c_one)
+    request["where"] = request["where"]["and"][0]
+    probes.append(error_probe(
+        "cursor_where_and_nested_not_flattened", copy.deepcopy(where_one["rows"]), request))
+
+    request = fresh_request(where_base, p_where_p1)
+    request["where"]["and"][0]["value"] = 6
+    probes.append(error_probe(
+        "prev_where_changed_value", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_base, p_where_p1)
+    request.pop("where", None)
+    probes.append(error_probe(
+        "prev_where_removed", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_in_case, p_where_in_p1)
+    request["where"]["and"][0]["value"] = ["pending", "open", "closed"]
+    probes.append(error_probe(
+        "prev_where_in_changed_member", copy.deepcopy(where_in_case["rows"]), request))
+
+    request = fresh_request(where_base, p_where_p1)
+    request["where"] = {"or": request["where"]["and"]}
+    probes.append(error_probe(
+        "prev_where_combinator_changed", copy.deepcopy(where_base["rows"]), request))
+
+    request = fresh_request(where_in_case, c_where_in)
+    request["where"]["and"][0]["value"] = ["open", "pending"]
+    probes.append(ok_probe(
+        "where_in_order_duplicates_equivalent", _alternate_rows(), request,
+        expected_where_in[1], page_size_in, meta_where_in_2, facets_where_in))
+
+    request = fresh_request(where_in_canon, c_where_in_canon)
+    request["where"]["and"][0]["value"] = ["pending", "open", "open"]
+    probes.append(ok_probe(
+        "where_in_normalized_source_equivalent", _alternate_rows(), request,
+        expected_where_in_canon[1], page_size_in, meta_where_in_canon_2,
+        facets_where_in_canon))
+
+    request = fresh_request(where_base, c_where)
+    request["where"]["and"] = list(reversed(request["where"]["and"]))
+    probes.append(ok_probe(
+        "where_and_order_equivalent", _alternate_rows(), request,
+        expected_where[1], page_size_where, meta_where_2, facets_where))
+
+    request = fresh_request(where_comb_src, c_comb)
+    request["where"] = {"or": [
+        {"field": "status", "op": "eq", "value": "pending"},
+        {"field": "score", "op": "ge", "value": 10},
+    ]}
+    probes.append(ok_probe(
+        "where_combinator_order_duplicates_equivalent", _alternate_rows(), request,
+        expected_comb[1], page_size_comb, meta_comb_2, facets_comb))
+
+    request = fresh_request(where_comb_canon, c_comb_canon)
+    request["where"] = {"or": [
+        {"field": "score", "op": "ge", "value": 10},
+        {"field": "status", "op": "eq", "value": "pending"},
+        {"field": "status", "op": "eq", "value": "pending"},
+    ]}
+    probes.append(ok_probe(
+        "where_combinator_normalized_source_equivalent", _alternate_rows(), request,
+        expected_comb_canon[1], page_size_comb, meta_comb_canon_2, facets_comb_canon))
+
+    request = fresh_request(where_comb_canon, c_comb_canon)
+    request["where"] = {"or": [
+        {"field": "status", "op": "eq", "value": "pending"},
+        {"field": "score", "op": "ge", "value": 10},
+        {"field": "status", "op": "eq", "value": "pending"},
+    ]}
+    probes.append(ok_probe(
+        "where_or_duplicate_dedup_equivalent", _alternate_rows(), request,
+        expected_comb_canon[1], page_size_comb, meta_comb_canon_2, facets_comb_canon))
+
+    request = fresh_request(where_single, c_single)
+    request["where"] = {"value": 7, "op": "ge", "field": "score"}
+    probes.append(ok_probe(
+        "where_condition_key_order_equivalent", _alternate_rows(), request,
+        expected_single[1], page_size_single, meta_single_2, facets_single))
+
+    request = fresh_request(where_in_canon, c_where_in_canon)
+    request["where"] = {"and": [
+        {"value": ["open", "pending"], "op": "in", "field": "status"},
+        {"value": 3, "op": "ge", "field": "score"},
+    ]}
+    probes.append(ok_probe(
+        "where_in_condition_key_order_equivalent", _alternate_rows(), request,
+        expected_where_in_canon[1], page_size_in, meta_where_in_canon_2,
+        facets_where_in_canon))
+
+    probes.append(ok_probe(
+        "where_cursor_rows_replaced_valid_dataset", _alternate_rows(),
+        fresh_request(where_base, c_where), expected_where[1], page_size_where,
+        meta_where_2, facets_where))
+    probes.append(ok_probe(
+        "where_cursor_rows_emptied", [],
+        fresh_request(where_base, c_where), expected_where[1], page_size_where,
+        meta_where_2, facets_where))
+    probes.append(ok_probe(
+        "where_cursor_meta_after_rows_replaced", _alternate_rows_str(),
+        fresh_request(where_base, c_where), expected_where[1], page_size_where,
+        meta_where_2, facets_where))
+    probes.append(ok_probe(
+        "where_created_at_int_cursor_current_rows_str_kind", _alternate_rows_str(),
+        fresh_request(where_int_case, c_where_int), expected_where_int[1],
+        page_size_int, meta_where_int_2, facets_where_int))
+    probes.append(ok_probe(
+        "where_created_at_str_cursor_current_rows_int_kind", _alternate_rows(),
+        fresh_request(where_str_case, c_where_str), expected_where_str[1],
+        page_size_str, meta_where_str_2, facets_where_str))
+    probes.append(ok_probe(
+        "where_prev_from_first_page_next_cursor", _alternate_rows(),
+        fresh_request(where_base, p_where_p1), expected_where[0], page_size_where,
+        meta_where_1, facets_where))
+    probes.append(ok_probe(
+        "where_prev_meta_after_rows_emptied", [],
+        fresh_request(where_base, p_where_p1), expected_where[0], page_size_where,
+        meta_where_1, facets_where))
     return probes
 
 
@@ -2006,6 +2888,20 @@ def _snapshot_steps():
                  "page_index": 1, "rows": [], "follow": "next_cursor"},
             ],
         },
+        {
+            "chain": "where_rich",
+            "scenario_id": "snapshot_where_rich",
+            "steps": [
+                {"check_id": "snapshot_where_cross_process_page_2_after_mutation",
+                 "page_index": 1, "rows": _rich_mutated(1)},
+                {"check_id": "snapshot_where_cross_process_page_3_after_mutation",
+                 "page_index": 2, "rows": _rich_mutated(2)},
+                {"check_id": "snapshot_where_cross_process_page_4_with_replaced_rows",
+                 "page_index": 3, "rows": _alternate_rows()},
+                {"check_id": "snapshot_where_cross_process_page_5_with_empty_rows",
+                 "page_index": 4, "rows": []},
+            ],
+        },
     ]
 
 
@@ -2017,6 +2913,7 @@ def _run_snapshot_chain(workspace, scenario, initial_cursor, expected, steps, de
     page_size = scenario["request"]["page_size"]
     total_items = sum(len(chunk) for chunk in expected)
     total_pages = 0 if total_items == 0 else len(expected)
+    expected_facets = _expected_facets(scenario["rows"], scenario["request"])
     for step_number, step in enumerate(steps):
         check_id = step["check_id"]
         page_index = step["page_index"]
@@ -2061,6 +2958,7 @@ def _run_snapshot_chain(workspace, scenario, initial_cursor, expected, steps, de
         passed, message = _check_ok_page(
             record, expected[page_index], page_size,
             page_index < total_pages - 1, page_index > 0, expected_meta,
+            expected_facets,
         )
         results[check_id] = (passed, message)
         if not passed:
@@ -2075,15 +2973,14 @@ def _run_snapshot_chain(workspace, scenario, initial_cursor, expected, steps, de
 
 
 def _large_scenario():
-    """Deterministic 200-page snapshot over 8,000 rows with nested extra fields.
+    """Deterministic 240-page snapshot over 9,600 rows with nested extra fields.
 
-    Every call must validate the 8,000 current rows, but only the first call should
-    serialise/compress/sort the 4,000 matching snapshot rows.  A cursor that
-    re-encodes or re-sorts the whole snapshot on each page needs far more than the
-    public 15 second budget.
+    Every call validates the 9,600 current rows (which are legally mutated by
+    the caller on some pages) while all pages must still reflect the frozen
+    first-call snapshot and its facets.
     """
     rows = []
-    for index in range(8000):
+    for index in range(9600):
         rows.append({
             "id": "lr%05d" % index,
             "status": "open" if index % 2 == 0 else "closed",
@@ -2099,18 +2996,26 @@ def _large_scenario():
         })
     request = {
         "filters": {"status": "open", "min_score": 0},
+        "where": {
+            "and": [
+                {"field": "score", "op": "ge", "value": 0},
+                {"not": {"field": "id", "op": "in", "value": ["lr00000", "lr00002"]}},
+            ],
+        },
         "sort": [
             {"field": "score", "direction": "desc"},
             {"field": "created_at", "direction": "asc"},
         ],
         "page_size": 20,
     }
-    page_count = len(_expected_pages(rows, request))
+    page_count = (len(_selected(rows, request)) + request["page_size"] - 1) // request["page_size"]
     return {
         "id": "large_scale_snapshot",
         "rows": rows,
         "request": request,
         "max_pages": page_count + 2,
+        "mutate_every": 20,
+        "mutator": "large",
     }
 
 
@@ -2139,7 +3044,7 @@ def evaluate(workspace, task_dir):
 
     abort = None
     info_a = _run_batch(
-        workspace, {"mode": "scenarios", "scenarios": scenarios}, deadline, 8.0)
+        workspace, {"mode": "scenarios", "scenarios": scenarios}, deadline, 4.0)
     records_a = info_a["records"]
     remember(records_a)
     if info_a["timed_out"]:
@@ -2218,7 +3123,8 @@ def evaluate(workspace, task_dir):
                             record, probe["expected_items"], probe["page_size"],
                             probe.get("require_next", True),
                             probe.get("require_prev", False),
-                            probe.get("expected_meta"))
+                            probe.get("expected_meta"),
+                            probe.get("expected_facets"))
                     message = f"cursor probe {probe['id']}: {message}"
                 checks.append(check(probe["id"], passed, message, kind))
     else:
@@ -2246,6 +3152,16 @@ def evaluate(workspace, task_dir):
                 scenario_map["created_at_int_desc"]["request"],
             )) + 2,
             "mutator": "generic",
+        },
+        {
+            "id": "snapshot_inprocess_where_chain",
+            "rows": copy.deepcopy(scenario_map["snapshot_where_rich"]["rows"]),
+            "request": copy.deepcopy(scenario_map["snapshot_where_rich"]["request"]),
+            "max_pages": len(_expected_pages(
+                scenario_map["snapshot_where_rich"]["rows"],
+                scenario_map["snapshot_where_rich"]["request"],
+            )) + 2,
+            "mutator": "rich",
         },
     ]
     if abort is not None:
@@ -2281,7 +3197,8 @@ def evaluate(workspace, task_dir):
                 passed2, message2 = _check_record_page(
                     record, expected[1], 1, case["request"]["page_size"],
                     1 < len(expected) - 1,
-                    _expected_meta(case["rows"], case["request"], 2))
+                    _expected_meta(case["rows"], case["request"], 2),
+                    _expected_facets(case["rows"], case["request"]))
             checks.append(check(
                 "snapshot_immediate_page_2_" + case["id"], passed2,
                 f"immediate post-mutation page 2 {case['id']}: {message2}", "goal"))
@@ -2323,6 +3240,9 @@ def evaluate(workspace, task_dir):
         make_walk(
             "roundtrip_two_page_last_boundary", "filter_max_score_inclusive",
             "generic", [0, 1, 0, 1]),
+        make_walk(
+            "roundtrip_where_snapshot_mutation", "snapshot_where_rich",
+            "rich", [0, 1, 2, 1, 0, 1]),
     ]
     if abort is not None:
         for case in walk_cases:

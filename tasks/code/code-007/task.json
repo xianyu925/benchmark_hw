@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-007",
   "category": "code",
-  "title": "快照一致的双向游标分页、精确页元数据与大规模全量校验",
+  "title": "快照一致的双向游标分页、布尔谓词、冻结直方图与大规模全量校验",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -18,6 +18,11 @@
     "property_testing",
     "range_filters",
     "status_in_filter_normalization",
+    "boolean_predicate_expression",
+    "where_expression_normalization",
+    "cyclic_expression_rejection",
+    "frozen_status_facets",
+    "strict_facets_validation",
     "scalable_snapshot_cursor"
   ]
 }

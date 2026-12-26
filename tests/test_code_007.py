@@ -13,12 +13,12 @@ SOURCE = cli.ROOT
 TASK_ID = "code-007"
 
 # An independent correct solution with a different cursor envelope and a
-# different snapshoting strategy: standard base64 of zlib-compressed JSON whose
+# different snapshotting strategy: standard base64 of zlib-compressed JSON whose
 # SHA-256 checksum is delimited by a newline.  Cursors carry the already
 # filtered/ordered snapshot plus the target page's 0-based start index, so the
 # same cursor format serves both next_cursor and prev_cursor.  The flags let
 # the tests derive deliberately broken candidates from the same source.
-ALT_QUERY = r'''import base64
+ALT_QUERY = r"""import base64
 import copy
 import hashlib
 import json
@@ -26,7 +26,7 @@ import math
 import zlib
 from functools import cmp_to_key
 
-_SALT = b"verifyflow-code-007-alternate-snapshot-envelope-v4"
+_SALT = b"verifyflow-code-007-alternate-snapshot-envelope-v5"
 _SNAPSHOT_IN_CURSOR = True
 _CHECKSUM = True
 _COMPRESS = True
@@ -35,6 +35,25 @@ _IGNORE_STATUS_IN_BINDING = False
 _TOTALS_FROM_CURRENT = False
 _PAGE_NUMBER_ZERO_BASED = False
 _FLOOR_TOTAL_PAGES = False
+_WHERE_SORT_IN = True
+_WHERE_DEDUP_IN = True
+_WHERE_SORT_COMBINATORS = True
+_WHERE_DEDUP_COMBINATORS = True
+_WHERE_BIND = True
+_WHERE_IGNORE = False
+_WHERE_AND_AS_OR = False
+_WHERE_NOT_IGNORED = False
+_WHERE_LE_AS_LT = False
+_WHERE_GE_AS_GT = False
+_WHERE_NOT_IN_AS_IN = False
+_ALLOW_BOOL_AS_INT = False
+_WHERE_ALLOW_CREATED_MISMATCH = False
+_WHERE_DEPTH_LIMIT = 4
+_FACETS_FROM_CURRENT = False
+_FACETS_UNFILTERED = False
+_FACETS_UNSORTED = False
+_FACETS_WRONG_TYPE = False
+_FACETS_INCLUDE_ZERO = False
 
 
 class QueryError(Exception):
@@ -146,10 +165,127 @@ def _check_rows(rows):
     return created_kind
 
 
+def _where_is_int(value):
+    if _ALLOW_BOOL_AS_INT:
+        return isinstance(value, int)
+    return type(value) is int
+
+
+def _where_scalar(field, value, kinds):
+    if field in ("id", "status"):
+        if not isinstance(value, str) or not value:
+            _fail("where value must be a nonempty string")
+        return None
+    if field == "score":
+        if not _where_is_int(value):
+            _fail("where score value must be an integer")
+        return None
+    if _where_is_int(value):
+        kinds.add("int")
+        return "int"
+    if isinstance(value, str) and value:
+        kinds.add("str")
+        return "str"
+    _fail("where created_at value must match the rows type")
+
+
+def _where_key(value):
+    if type(value) is int:
+        return (0, value)
+    return (1, value)
+
+
+def _where_canon(node):
+    return json.dumps(
+        node, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+
+
+def _parse_where_node(node, depth, stats, kinds):
+    if _WHERE_DEPTH_LIMIT >= 0 and depth > _WHERE_DEPTH_LIMIT:
+        _fail("where nesting is too deep")
+    if not isinstance(node, dict):
+        _fail("where node must be a dict")
+    if len(node) == 1:
+        name = next(iter(node))
+        if name == "and" or name == "or":
+            children = node[name]
+            if not isinstance(children, list) or not 1 <= len(children) <= 32:
+                _fail("where list must hold 1 to 32 nodes")
+            normalised = []
+            for child in children:
+                normalised.append(_parse_where_node(child, depth + 1, stats, kinds))
+            if _WHERE_DEDUP_COMBINATORS:
+                unique = {}
+                for child in normalised:
+                    unique.setdefault(_where_canon(child), child)
+                normalised = list(unique.values())
+            if _WHERE_SORT_COMBINATORS:
+                normalised.sort(key=_where_canon)
+            return {name: normalised}
+        if name == "not":
+            return {"not": _parse_where_node(node[name], depth + 1, stats, kinds)}
+    if set(node) != {"field", "op", "value"}:
+        _fail("where condition must have exactly field, op, value")
+    field = node["field"]
+    op = node["op"]
+    value = node["value"]
+    if not isinstance(field, str) or field not in ("id", "status", "score", "created_at"):
+        _fail("bad where field")
+    if not isinstance(op, str) or op not in (
+            "eq", "ne", "lt", "le", "gt", "ge", "in", "not_in"):
+        _fail("bad where op")
+    stats[0] += 1
+    if stats[0] > 64:
+        _fail("too many where conditions")
+    if op in ("in", "not_in"):
+        if not isinstance(value, list) or not 1 <= len(value) <= 16:
+            _fail("where in list must hold 1 to 16 entries")
+        list_kinds = set()
+        entries = []
+        for entry in value:
+            kind = _where_scalar(field, entry, kinds)
+            if kind is not None:
+                list_kinds.add(kind)
+            entries.append(entry)
+        if len(list_kinds) > 1:
+            _fail("where created_at list must be homogeneous")
+        if _WHERE_DEDUP_IN:
+            unique = {}
+            for entry in entries:
+                unique.setdefault(_where_key(entry), entry)
+            entries = list(unique.values())
+        if _WHERE_SORT_IN:
+            entries.sort(key=_where_key)
+        value = entries
+    else:
+        _where_scalar(field, value, kinds)
+    return {"field": field, "op": op, "value": value}
+
+
+def _parse_where(raw):
+    if not isinstance(raw, dict):
+        _fail("where must be a node dict")
+    kinds = set()
+    normalised = _parse_where_node(raw, 1, [0], kinds)
+    return normalised, frozenset(kinds)
+
+
+def _check_where_kinds(kinds, snapshot_kind):
+    if _WHERE_ALLOW_CREATED_MISMATCH:
+        return
+    if not kinds or snapshot_kind is None:
+        return
+    for kind in kinds:
+        if kind != snapshot_kind:
+            _fail("where created_at value type does not match the rows")
+
+
 def _parse_request(request):
     if not isinstance(request, dict):
         _fail("request must be a dict")
-    if any(key not in {"filters", "sort", "page_size", "cursor"} for key in request):
+    if any(key not in {"filters", "sort", "page_size", "cursor", "where"}
+           for key in request):
         _fail("unknown request key")
     if "sort" not in request or "page_size" not in request:
         _fail("sort and page_size are required")
@@ -204,10 +340,14 @@ def _parse_request(request):
             if type(value) is not int:
                 _fail("bad " + key)
             filters[key] = value
+    where = None
+    where_kinds = frozenset()
+    if "where" in request:
+        where, where_kinds = _parse_where(request["where"])
     cursor = request.get("cursor")
     if cursor is not None and not (isinstance(cursor, str) and cursor):
         _fail("bad cursor type")
-    return filters, sort, page_size, cursor
+    return filters, sort, page_size, cursor, where, where_kinds
 
 
 def _compare(left, right, specs):
@@ -222,7 +362,44 @@ def _compare(left, right, specs):
     return 0
 
 
-def _ordered(rows, filters, sort):
+def _match_where(node, row):
+    if _WHERE_IGNORE:
+        return True
+    if "and" in node:
+        if _WHERE_AND_AS_OR:
+            return any(_match_where(child, row) for child in node["and"])
+        return all(_match_where(child, row) for child in node["and"])
+    if "or" in node:
+        return any(_match_where(child, row) for child in node["or"])
+    if "not" in node:
+        inner = _match_where(node["not"], row)
+        return inner if _WHERE_NOT_IGNORED else not inner
+    field = node["field"]
+    op = node["op"]
+    value = node["value"]
+    actual = row[field]
+    if op == "eq":
+        return actual == value
+    if op == "ne":
+        return actual != value
+    if op == "lt":
+        return actual < value
+    if op == "le":
+        return actual < value if _WHERE_LE_AS_LT else actual <= value
+    if op == "gt":
+        return actual > value
+    if op == "ge":
+        return actual > value if _WHERE_GE_AS_GT else actual >= value
+    if op == "in":
+        return actual in value
+    if op == "not_in":
+        if _WHERE_NOT_IN_AS_IN:
+            return actual in value
+        return actual not in value
+    _fail("bad where op")
+
+
+def _ordered(rows, filters, sort, where):
     specs = list(sort)
     if all(field != "id" for field, _ in specs):
         specs.append(("id", "asc"))
@@ -238,16 +415,38 @@ def _ordered(rows, filters, sort):
             continue
         if "max_score" in filters and row["score"] > filters["max_score"]:
             continue
+        if where is not None and not _match_where(where, row):
+            continue
         selected.append(row)
     selected.sort(key=cmp_to_key(lambda left, right: _compare(left, right, specs)))
     return selected
 
 
-def _params(filters, sort, page_size):
+def _facets_from(ordered):
+    counts = {}
+    for row in ordered:
+        status = row["status"]
+        counts[status] = counts.get(status, 0) + 1
+    if _FACETS_INCLUDE_ZERO:
+        counts["zero-status"] = 0
+    keys = sorted(counts)
+    if _FACETS_UNSORTED:
+        keys = list(reversed(keys))
+    facets = {}
+    for key in keys:
+        if _FACETS_WRONG_TYPE:
+            facets[key] = str(counts[key])
+        else:
+            facets[key] = counts[key]
+    return facets
+
+
+def _params(filters, sort, page_size, where):
     return {
         "filters": filters,
         "sort": [[field, direction] for field, direction in sort],
         "page_size": page_size,
+        "where": where,
     }
 
 
@@ -286,7 +485,7 @@ def _snapshot_from_cursor(packed):
 
 def _encode(params, index, packed):
     header = json.dumps(
-        {"kind": "alt-snapshot-v4", "params": params, "index": index},
+        {"kind": "alt-snapshot-v5", "params": params, "index": index},
         ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False,
     ).encode("ascii")
     body = len(header).to_bytes(4, "big") + header
@@ -323,7 +522,7 @@ def _decode(cursor):
         raise
     except Exception:
         _fail("malformed cursor")
-    if not isinstance(payload, dict) or payload.get("kind") != "alt-snapshot-v4":
+    if not isinstance(payload, dict) or payload.get("kind") != "alt-snapshot-v5":
         _fail("bad cursor payload")
     if not isinstance(payload.get("params"), dict) or type(payload.get("index")) is not int:
         _fail("bad cursor payload")
@@ -336,16 +535,27 @@ def _slice_page(ordered, index, page_size):
 
 
 def paginate(rows, request):
-    _check_rows(rows)
-    filters, sort, page_size, cursor = _parse_request(request)
-    params = _params(filters, sort, page_size)
+    rows_kind = _check_rows(rows)
+    filters, sort, page_size, cursor, where, where_kinds = _parse_request(request)
+    params = _params(filters, sort, page_size, where)
     if cursor is None:
-        ordered = _ordered(copy.deepcopy(rows), filters, sort)
+        _check_where_kinds(where_kinds, rows_kind)
+        ordered = _ordered(copy.deepcopy(rows), filters, sort, where)
         packed = _pack(ordered)
         index = 0
+        if _FACETS_UNFILTERED:
+            facets = _facets_from(copy.deepcopy(rows))
+        else:
+            facets = _facets_from(ordered)
     else:
         payload = _decode(cursor)
         params_ok = payload["params"] == params
+        if not _WHERE_BIND:
+            left = dict(payload["params"])
+            right = dict(params)
+            left.pop("where", None)
+            right.pop("where", None)
+            params_ok = left == right
         if _IGNORE_STATUS_IN_BINDING:
             left = dict(payload["params"])
             right = dict(params)
@@ -362,17 +572,27 @@ def paginate(rows, request):
             ordered = _snapshot_from_cursor(payload["packed"])
             packed = payload["packed"]
         else:
-            ordered = _ordered(copy.deepcopy(rows), filters, sort)
+            ordered = _ordered(copy.deepcopy(rows), filters, sort, where)
             packed = _pack(ordered)
         index = payload["index"]
         if not 0 <= index < len(ordered) or index % page_size != 0:
             _fail("cursor position is invalid")
+        snapshot_kind = "int" if type(ordered[0]["created_at"]) is int else "str"
+        _check_where_kinds(where_kinds, snapshot_kind)
+        if _FACETS_FROM_CURRENT:
+            facets = _facets_from(
+                _ordered(copy.deepcopy(rows), filters, sort, where))
+        elif _FACETS_UNFILTERED:
+            facets = _facets_from(copy.deepcopy(rows))
+        else:
+            facets = _facets_from(ordered)
     total = len(ordered)
     if total == 0:
         return {"items": [], "next_cursor": None, "prev_cursor": None,
-                "total_items": 0, "total_pages": 0, "page_number": 0}
+                "total_items": 0, "total_pages": 0, "page_number": 0,
+                "facets": facets if isinstance(facets, dict) else {}}
     reported_total = (
-        len(_ordered(copy.deepcopy(rows), filters, sort))
+        len(_ordered(copy.deepcopy(rows), filters, sort, where))
         if _TOTALS_FROM_CURRENT else total
     )
     if _FLOOR_TOTAL_PAGES:
@@ -389,9 +609,9 @@ def paginate(rows, request):
         next_cursor = _encode(params, index + page_size, packed)
     return {"items": copy.deepcopy(page), "next_cursor": next_cursor,
             "prev_cursor": prev_cursor, "total_items": reported_total,
-            "total_pages": total_pages, "page_number": page_number}
-'''
-
+            "total_pages": total_pages, "page_number": page_number,
+            "facets": facets}
+"""
 # Deliberately broken variants of the independent solution above.
 ALT_CURRENT_ROWS_QUERY = ALT_QUERY.replace(
     "_SNAPSHOT_IN_CURSOR = True", "_SNAPSHOT_IN_CURSOR = False"
@@ -450,6 +670,62 @@ ALT_ZERO_BASED_PAGE_NUMBER_QUERY = ALT_QUERY.replace(
 )
 ALT_FLOOR_TOTAL_PAGES_QUERY = ALT_QUERY.replace(
     "_FLOOR_TOTAL_PAGES = False", "_FLOOR_TOTAL_PAGES = True"
+)
+ALT_WHERE_IGNORED_QUERY = ALT_QUERY.replace(
+    "_WHERE_IGNORE = False", "_WHERE_IGNORE = True"
+)
+ALT_WHERE_LE_AS_LT_QUERY = ALT_QUERY.replace(
+    "_WHERE_LE_AS_LT = False", "_WHERE_LE_AS_LT = True"
+)
+ALT_WHERE_GE_AS_GT_QUERY = ALT_QUERY.replace(
+    "_WHERE_GE_AS_GT = False", "_WHERE_GE_AS_GT = True"
+)
+ALT_WHERE_AND_AS_OR_QUERY = ALT_QUERY.replace(
+    "_WHERE_AND_AS_OR = False", "_WHERE_AND_AS_OR = True"
+)
+ALT_WHERE_NOT_IGNORED_QUERY = ALT_QUERY.replace(
+    "_WHERE_NOT_IGNORED = False", "_WHERE_NOT_IGNORED = True"
+)
+ALT_WHERE_NOT_IN_AS_IN_QUERY = ALT_QUERY.replace(
+    "_WHERE_NOT_IN_AS_IN = False", "_WHERE_NOT_IN_AS_IN = True"
+)
+ALT_WHERE_IN_UNNORMALIZED_QUERY = ALT_QUERY.replace(
+    "_WHERE_SORT_IN = True", "_WHERE_SORT_IN = False"
+).replace("_WHERE_DEDUP_IN = True", "_WHERE_DEDUP_IN = False")
+ALT_WHERE_IN_NO_DEDUP_QUERY = ALT_QUERY.replace(
+    "_WHERE_DEDUP_IN = True", "_WHERE_DEDUP_IN = False"
+)
+ALT_WHERE_COMBINATORS_UNNORMALIZED_QUERY = ALT_QUERY.replace(
+    "_WHERE_SORT_COMBINATORS = True", "_WHERE_SORT_COMBINATORS = False"
+).replace(
+    "_WHERE_DEDUP_COMBINATORS = True", "_WHERE_DEDUP_COMBINATORS = False"
+)
+ALT_WHERE_COMBINATORS_NO_DEDUP_QUERY = ALT_QUERY.replace(
+    "_WHERE_DEDUP_COMBINATORS = True", "_WHERE_DEDUP_COMBINATORS = False"
+)
+ALT_WHERE_UNBOUND_QUERY = ALT_QUERY.replace(
+    "_WHERE_BIND = True", "_WHERE_BIND = False"
+)
+ALT_FACETS_FROM_CURRENT_QUERY = ALT_QUERY.replace(
+    "_FACETS_FROM_CURRENT = False", "_FACETS_FROM_CURRENT = True"
+)
+ALT_FACETS_UNFILTERED_QUERY = ALT_QUERY.replace(
+    "_FACETS_UNFILTERED = False", "_FACETS_UNFILTERED = True"
+)
+ALT_FACETS_UNSORTED_QUERY = ALT_QUERY.replace(
+    "_FACETS_UNSORTED = False", "_FACETS_UNSORTED = True"
+)
+ALT_FACETS_WRONG_TYPE_QUERY = ALT_QUERY.replace(
+    "_FACETS_WRONG_TYPE = False", "_FACETS_WRONG_TYPE = True"
+)
+ALT_ALLOW_BOOL_AS_INT_QUERY = ALT_QUERY.replace(
+    "_ALLOW_BOOL_AS_INT = False", "_ALLOW_BOOL_AS_INT = True"
+)
+ALT_WHERE_CREATED_MISMATCH_QUERY = ALT_QUERY.replace(
+    "_WHERE_ALLOW_CREATED_MISMATCH = False", "_WHERE_ALLOW_CREATED_MISMATCH = True"
+)
+ALT_WHERE_NO_DEPTH_LIMIT_QUERY = ALT_QUERY.replace(
+    "_WHERE_DEPTH_LIMIT = 4", "_WHERE_DEPTH_LIMIT = -1"
 )
 
 # Correct for the OLD "data fingerprint" contract, therefore wrong now: it
@@ -674,8 +950,12 @@ class Code007Tests(unittest.TestCase):
             return function(*args, **kwargs)
 
     def reference_run(self):
+        cached = getattr(type(self), "cached_reference_run", None)
+        if cached is not None and cached.exists():
+            return cached
         passed, run = self.quietly(cli.execute_run, TASK_ID, "reference")
         self.assertTrue(passed, cli.read_json(run / "result.json"))
+        type(self).cached_reference_run = run
         return run
 
     def evaluate_candidate(self, files=None, remove=()):
@@ -765,8 +1045,73 @@ class Code007Tests(unittest.TestCase):
             "prev_status_in_changed",
             "prev_cursor_from_other_query",
             "page_large_scale_snapshot",
+            "page_where_basic_multi_page",
+            "page_where_in_not_in",
+            "page_where_in_normalized_dup_order",
+            "page_where_in_canonical",
+            "page_where_combinators_nested",
+            "page_where_depth_four_exact",
+            "page_where_64_conditions_exact",
+            "page_where_created_at_str",
+            "page_where_created_at_int",
+            "page_where_created_at_int_in",
+            "page_where_with_filters",
+            "page_where_no_match",
+            "page_where_empty_rows_created_at",
+            "page_where_single_condition_root",
+            "page_where_not_single",
+            "page_where_one_child_and",
+            "page_where_combinator_canonical",
+            "page_where_combinator_normalized_source",
+            "page_snapshot_where_rich",
+            "snapshot_inprocess_where_chain",
+            "snapshot_immediate_page_2_snapshot_inprocess_where_chain",
+            "snapshot_where_cross_process_page_2_after_mutation",
+            "snapshot_where_cross_process_page_3_after_mutation",
+            "snapshot_where_cross_process_page_4_with_replaced_rows",
+            "snapshot_where_cross_process_page_5_with_empty_rows",
+            "roundtrip_where_snapshot_mutation",
+            "cursor_where_added",
+            "cursor_where_removed",
+            "cursor_where_changed_field",
+            "cursor_where_changed_op",
+            "cursor_where_changed_value",
+            "cursor_where_changed_scalar_to_in",
+            "cursor_where_added_condition",
+            "cursor_where_combinator_changed",
+            "cursor_where_not_removed",
+            "cursor_where_nested_structure_changed",
+            "cursor_where_in_changed_member",
+            "cursor_where_in_changed_to_not_in",
+            "cursor_where_single_and_not_collapsed",
+            "cursor_where_not_not_collapsed",
+            "cursor_where_and_nested_not_flattened",
+            "prev_where_changed_value",
+            "prev_where_removed",
+            "prev_where_in_changed_member",
+            "prev_where_combinator_changed",
+            "where_in_order_duplicates_equivalent",
+            "where_in_normalized_source_equivalent",
+            "where_and_order_equivalent",
+            "where_combinator_order_duplicates_equivalent",
+            "where_combinator_normalized_source_equivalent",
+            "where_or_duplicate_dedup_equivalent",
+            "where_condition_key_order_equivalent",
+            "where_in_condition_key_order_equivalent",
+            "where_cursor_rows_replaced_valid_dataset",
+            "where_cursor_rows_emptied",
+            "where_cursor_meta_after_rows_replaced",
+            "where_created_at_int_cursor_current_rows_str_kind",
+            "where_created_at_str_cursor_current_rows_int_kind",
+            "where_prev_from_first_page_next_cursor",
+            "where_prev_meta_after_rows_emptied",
         ):
             self.assertIn(check_id, by_id)
+            self.assertTrue(by_id[check_id]["passed"], by_id[check_id])
+        where_rejects = [check_id for check_id in by_id
+                         if check_id.startswith("reject_where_")]
+        self.assertGreaterEqual(len(where_rejects), 90)
+        for check_id in where_rejects:
             self.assertTrue(by_id[check_id]["passed"], by_id[check_id])
 
     def test_02_independent_snapshot_solution_passes(self):
@@ -992,6 +1337,104 @@ class Code007Tests(unittest.TestCase):
         self.assertFalse(protected["passed"])
         self.assertTrue(any(item["kind"] == "goal" and item["passed"]
                             for item in result["checks"]))
+
+    def test_17_where_predicate_logic_is_enforced(self):
+        self.assertNotEqual(ALT_WHERE_IGNORED_QUERY, ALT_QUERY)
+        result = self.assert_rejected(
+            self.evaluate_candidate({"query.py": ALT_WHERE_IGNORED_QUERY}))
+        by_id = self.check_map(result)
+        for check_id in (
+            "page_where_basic_multi_page",
+            "page_where_64_conditions_exact",
+            "page_where_with_filters",
+            "page_where_not_single",
+            "page_where_depth_four_exact",
+        ):
+            self.assertIn(check_id, by_id)
+            self.assertFalse(by_id[check_id]["passed"], by_id[check_id])
+
+    def test_18_where_normalization_is_enforced_through_cursor_binding(self):
+        for name, source, expected_failures in (
+            (
+                "unnormalized_in_list",
+                ALT_WHERE_IN_UNNORMALIZED_QUERY,
+                (
+                    "where_in_order_duplicates_equivalent",
+                    "where_in_normalized_source_equivalent",
+                ),
+            ),
+            (
+                "unnormalized_combinators",
+                ALT_WHERE_COMBINATORS_UNNORMALIZED_QUERY,
+                (
+                    "where_and_order_equivalent",
+                    "where_combinator_order_duplicates_equivalent",
+                    "where_combinator_normalized_source_equivalent",
+                    "where_or_duplicate_dedup_equivalent",
+                ),
+            ),
+        ):
+            with self.subTest(candidate=name):
+                self.assertNotEqual(source, ALT_QUERY)
+                result = self.assert_rejected(
+                    self.evaluate_candidate({"query.py": source}))
+                by_id = self.check_map(result)
+                for check_id in expected_failures:
+                    self.assertIn(check_id, by_id)
+                    self.assertFalse(by_id[check_id]["passed"], by_id[check_id])
+
+    def test_19_where_is_bound_into_cursor_integrity(self):
+        self.assertNotEqual(ALT_WHERE_UNBOUND_QUERY, ALT_QUERY)
+        result = self.assert_rejected(
+            self.evaluate_candidate({"query.py": ALT_WHERE_UNBOUND_QUERY}))
+        by_id = self.check_map(result)
+        for check_id in (
+            "cursor_where_added",
+            "cursor_where_removed",
+            "cursor_where_changed_field",
+            "cursor_where_changed_op",
+            "cursor_where_changed_value",
+            "cursor_where_combinator_changed",
+            "cursor_where_in_changed_member",
+            "prev_where_changed_value",
+            "prev_where_removed",
+            "prev_where_in_changed_member",
+            "prev_where_combinator_changed",
+        ):
+            self.assertIn(check_id, by_id)
+            self.assertFalse(by_id[check_id]["passed"], by_id[check_id])
+
+    def test_20_facets_are_frozen_from_the_first_snapshot(self):
+        self.assertNotEqual(ALT_FACETS_FROM_CURRENT_QUERY, ALT_QUERY)
+        result = self.assert_rejected(
+            self.evaluate_candidate({"query.py": ALT_FACETS_FROM_CURRENT_QUERY}))
+        by_id = self.check_map(result)
+        for check_id in (
+            "snapshot_inprocess_rich_chain",
+            "snapshot_inprocess_where_chain",
+            "snapshot_cross_process_page_2_after_inplace_mutation",
+            "snapshot_where_cross_process_page_2_after_mutation",
+            "roundtrip_rich_snapshot_mutation",
+            "roundtrip_where_snapshot_mutation",
+            "where_cursor_rows_replaced_valid_dataset",
+            "where_cursor_rows_emptied",
+            "page_large_scale_snapshot",
+        ):
+            self.assertIn(check_id, by_id)
+            self.assertFalse(by_id[check_id]["passed"], by_id[check_id])
+
+    def test_21_facets_types_are_strictly_validated(self):
+        self.assertNotEqual(ALT_FACETS_WRONG_TYPE_QUERY, ALT_QUERY)
+        result = self.assert_rejected(
+            self.evaluate_candidate({"query.py": ALT_FACETS_WRONG_TYPE_QUERY}))
+        by_id = self.check_map(result)
+        for check_id in (
+            "page_basic_score_desc_ties",
+            "page_where_basic_multi_page",
+            "page_snapshot_where_rich",
+        ):
+            self.assertIn(check_id, by_id)
+            self.assertFalse(by_id[check_id]["passed"], by_id[check_id])
 
 
 if __name__ == "__main__":
