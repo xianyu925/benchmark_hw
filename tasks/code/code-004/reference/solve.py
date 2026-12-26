@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 
-SIGNING = '''"""HMAC helpers for webhook signatures."""
+SIGNING = '''"""HMAC helpers for webhook signatures and secret rotation."""
 import hashlib
 import hmac
 
@@ -11,6 +11,7 @@ TIMESTAMP_HEADER = "X-Timestamp"
 NONCE_HEADER = "X-Nonce"
 PREFIX = "v1="
 HEX_DIGITS = set("0123456789abcdefABCDEF")
+MAX_SECRET_KEYS = 3
 
 
 def header(headers, name):
@@ -39,21 +40,53 @@ def sign(timestamp_text, raw_body, secret):
     return PREFIX + compute_hex(timestamp_text, raw_body, secret)
 
 
-def signature_hex(header_value):
-    """Return the lowercase digest carried by a well-formed v1 header, else None."""
-    if not isinstance(header_value, str) or not header_value.startswith(PREFIX):
+def secret_keys(secret):
+    """Return the non-empty byte keys carried by a secret, else None."""
+    if isinstance(secret, (bytes, bytearray)):
+        candidates = [secret]
+    elif isinstance(secret, (list, tuple)):
+        if not 1 <= len(secret) <= MAX_SECRET_KEYS:
+            return None
+        candidates = list(secret)
+    else:
         return None
-    candidate = header_value[len(PREFIX):]
-    if len(candidate) != 64:
+    keys = []
+    for candidate in candidates:
+        if not isinstance(candidate, (bytes, bytearray)) or len(candidate) == 0:
+            return None
+        keys.append(bytes(candidate))
+    return keys
+
+
+def signature_segments(header_value):
+    """Return the lowercase digests of a well-formed header, else None."""
+    if not isinstance(header_value, str):
         return None
-    if any(character not in HEX_DIGITS for character in candidate):
-        return None
-    return candidate.lower()
+    parts = header_value.split(",")
+    digests = []
+    for part in parts:
+        if not part.startswith(PREFIX):
+            return None
+        candidate = part[len(PREFIX):]
+        if len(candidate) != 64:
+            return None
+        if any(character not in HEX_DIGITS for character in candidate):
+            return None
+        digests.append(candidate.lower())
+    return digests
 '''
 
-REPLAY = '''"""Timestamp freshness and nonce bookkeeping."""
+REPLAY = '''"""Timestamp freshness and nonce bookkeeping.
+
+Expiry cleanup uses a lazily rebuilt min-heap per caller dictionary so that a
+large cache full of still-active entries is not rescanned on every accepted
+request.  The heap is only auxiliary metadata outside the caller's dict; the
+dict's own keys and values remain exactly the observable cache state.
+"""
+import heapq
 
 DEFAULT_TOLERANCE = 300
+_CACHE_STATES = {}
 
 
 def parse_timestamp(text):
@@ -73,25 +106,50 @@ def is_fresh(timestamp, now, tolerance=DEFAULT_TOLERANCE):
     return abs(now - timestamp) <= tolerance
 
 
+def _is_time_value(value):
+    return type(value) is not bool and isinstance(value, (int, float))
+
+
+def _cache_state(nonces):
+    key = id(nonces)
+    entry = _CACHE_STATES.get(key)
+    if entry is None or entry[0] is not nonces or entry[2] != len(nonces):
+        heap = [(value, nonce) for nonce, value in nonces.items() if _is_time_value(value)]
+        heapq.heapify(heap)
+        entry = [nonces, heap, len(nonces)]
+        _CACHE_STATES[key] = entry
+    return entry
+
+
 def is_active(nonces, nonce, now, tolerance):
     """Return whether an existing nonce entry still blocks reuse."""
     if nonce not in nonces:
         return False
     accepted_at = nonces[nonce]
-    if isinstance(accepted_at, bool) or not isinstance(accepted_at, (int, float)):
+    if not _is_time_value(accepted_at):
         return True
     return now - accepted_at <= 2 * tolerance
 
 
 def remember(nonces, nonce, now, tolerance):
     """Record an accepted nonce, dropping only entries that are already expired."""
-    for key in list(nonces):
-        accepted_at = nonces[key]
-        if isinstance(accepted_at, bool) or not isinstance(accepted_at, (int, float)):
+    entry = _cache_state(nonces)
+    heap = entry[1]
+    limit = now - 2 * tolerance
+    while heap and heap[0][0] < limit:
+        stored, key = heapq.heappop(heap)
+        if key not in nonces:
             continue
-        if now - accepted_at > 2 * tolerance:
+        current = nonces[key]
+        if not _is_time_value(current):
+            continue
+        if now - current > 2 * tolerance:
             del nonces[key]
+        elif current != stored:
+            heapq.heappush(heap, (current, key))
     nonces[nonce] = now
+    heapq.heappush(heap, (now, nonce))
+    entry[2] = len(nonces)
 '''
 
 WEBHOOKS = '''"""Verify signed webhook deliveries and remember accepted nonces."""
@@ -103,7 +161,8 @@ from signing import (
     TIMESTAMP_HEADER,
     compute_hex,
     header,
-    signature_hex,
+    secret_keys,
+    signature_segments,
 )
 from replay import DEFAULT_TOLERANCE, is_active, is_fresh, parse_timestamp, remember
 
@@ -122,7 +181,8 @@ def verify(headers, raw_body, secret, now, nonces, tolerance=DEFAULT_TOLERANCE):
         return False
     if not _valid_now(now) or not _valid_tolerance(tolerance):
         return False
-    if not isinstance(secret, (bytes, bytearray)) or len(secret) == 0:
+    keys = secret_keys(secret)
+    if keys is None:
         return False
     if not isinstance(raw_body, (bytes, bytearray)):
         return False
@@ -136,11 +196,16 @@ def verify(headers, raw_body, secret, now, nonces, tolerance=DEFAULT_TOLERANCE):
         return False
     if not is_fresh(timestamp, now, tolerance):
         return False
-    provided_hex = signature_hex(signature_value)
-    if provided_hex is None:
+    provided_hexes = signature_segments(signature_value)
+    if provided_hexes is None:
         return False
-    expected_hex = compute_hex(timestamp_text, raw_body, secret)
-    if not hmac.compare_digest(provided_hex, expected_hex):
+    matched = False
+    for provided_hex in provided_hexes:
+        for key in keys:
+            expected_hex = compute_hex(timestamp_text, raw_body, key)
+            if hmac.compare_digest(provided_hex, expected_hex):
+                matched = True
+    if not matched:
         return False
     if not isinstance(nonce, str) or not nonce.strip():
         return False

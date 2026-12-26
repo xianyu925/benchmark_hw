@@ -34,7 +34,8 @@ ALT_RULES = '''"""Exact-rational money helpers used only by the independent-solu
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 
-DEFAULTS = {"discount": "0.10", "shipping_fee": "8.00", "free_shipping_threshold": "100.00"}
+DEFAULTS = {"discount": "0.10", "shipping_fee": "8.00",
+            "free_shipping_threshold": "100.00", "coupon": "0.00"}
 
 
 def lookup(config, key):
@@ -65,6 +66,10 @@ def discount(config):
     return value
 
 
+def coupon(config):
+    return number(lookup(config, "coupon"), "coupon")
+
+
 def quantity(value):
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError("quantity must be a non-negative integer")
@@ -77,14 +82,16 @@ def money(value):
     return f"{cents // 100}.{cents % 100:02d}"
 '''
 
-ALT_PRICING = '''from _alt_rules import discount, money, number, quantity as check_quantity
+ALT_PRICING = '''from _alt_rules import coupon, discount, money, number, quantity as check_quantity
 
 
 def quote(amount, quantity, config):
     rate = discount(config)
+    off = coupon(config)
     count = check_quantity(quantity)
     value = number(amount, "amount")
-    return money(value * count * (1 - rate))
+    remaining = value * count * (1 - rate) - off
+    return money(remaining if remaining > 0 else 0)
 '''
 
 ALT_SHIPPING = '''from _alt_rules import lookup, money, number, quantity as check_quantity
@@ -180,6 +187,11 @@ class Code001Tests(unittest.TestCase):
             "%s: %s" % (item["id"], item["message"])
             for item in result["checks"] if not item["passed"]
         )[:4000]
+
+    def replace_in_file(self, path, old, new):
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text)
+        path.write_text(text.replace(old, new), encoding="utf-8")
 
     # ---- reference and an independent valid implementation ----
     def test_01_reference_passes_and_check_contract_is_valid(self):
@@ -346,6 +358,129 @@ class Code001Tests(unittest.TestCase):
         self.assertTrue(all(not item["passed"] for item in result["checks"]))
         self.assertEqual(result["checks"][0]["kind"], "goal")
         self.assertTrue(any("超时" in item["message"] for item in result["checks"]))
+
+    def test_10_coupon_before_discount_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "pricing.py",
+            "    discounted = value * count * (Decimal(1) - discount)\n"
+            "    merchandise = max(Decimal(0), discounted - coupon)\n",
+            "    discounted = (value - coupon) * count * (Decimal(1) - discount)\n"
+            "    merchandise = max(Decimal(0), discounted)\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        self.assertIn("c_quote_coupon_after_discount", failed)
+        self.assertIn("g_settle_coupon_and_discount_order", failed)
+        self.assertNotIn("c_quote_coupon_basic", failed, "one-unit coupon order is unchanged")
+
+    def test_11_coupon_not_clamped_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "pricing.py",
+            "    merchandise = max(Decimal(0), discounted - coupon)\n",
+            "    merchandise = discounted - coupon\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        self.assertIn("c_quote_coupon_clamped", failed)
+        self.assertIn("c_quote_coupon_clamped_quantity_zero", failed)
+        self.assertIn("g_settle_coupon_clamped_zero_shipping", failed)
+        self.assertNotIn("c_quote_coupon_basic", failed)
+
+    def test_12_coupon_not_rounded_with_merchandise_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "pricing.py",
+            "    discounted = value * count * (Decimal(1) - discount)\n"
+            "    merchandise = max(Decimal(0), discounted - coupon)\n",
+            "    discounted = value * count * (Decimal(1) - discount)\n"
+            "    rounded = discounted.quantize(CENT, rounding=ROUND_HALF_UP)\n"
+            "    merchandise = max(Decimal(0), rounded - coupon)\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        self.assertIn("c_quote_coupon_round_once", failed)
+        self.assertIn("g_settle_coupon_rounding", failed)
+        self.assertNotIn("c_quote_coupon_basic", failed)
+
+    def test_13_coupon_ignored_for_shipping_threshold_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "settlement.py",
+            "    merchandise = quote(amount, quantity, config)\n"
+            "    shipping = shipping_for(Decimal(merchandise), quantity, config)\n",
+            "    merchandise = quote(amount, quantity, config)\n"
+            "    base = config if isinstance(config, dict) else {}\n"
+            "    without_coupon = {key: value for key, value in base.items() if key != \"coupon\"}\n"
+            "    shipping = shipping_for(Decimal(quote(amount, quantity, without_coupon)), quantity, config)\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        self.assertIn("g_settle_coupon_drops_below_threshold", failed)
+        self.assertNotIn("g_settle_default_discount", failed)
+        self.assertNotIn("c_quote_coupon_after_discount", failed)
+
+    def test_14_coupon_validation_swallowed_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "settings.py",
+            '    return DEFAULT_COUPON if raw is None else as_decimal(raw, "coupon")\n',
+            "    if raw is None:\n"
+            "        return DEFAULT_COUPON\n"
+            "    try:\n"
+            '        return as_decimal(raw, "coupon")\n'
+            "    except ValueError:\n"
+            "        return DEFAULT_COUPON\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        for check_id in (
+            "c_invalid_quote_coupon_negative",
+            "c_invalid_quote_coupon_nan",
+            "c_invalid_quote_coupon_garbage",
+            "c_invalid_quote_coupon_negative_when_quantity_zero",
+            "c_invalid_settle_coupon_negative",
+            "c_invalid_settle_coupon_when_quantity_zero",
+        ):
+            self.assertIn(check_id, failed)
+        self.assertNotIn("c_quote_coupon_basic", failed)
+        self.assertNotIn("g_settle_coupon_drops_below_threshold", failed)
+
+    def test_15_coupon_validated_late_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "pricing.py",
+            "    discount = discount_for(config)\n"
+            "    coupon = coupon_for(config)\n",
+            "    discount = discount_for(config)\n"
+            "    if count == 0:\n"
+            '        return "0.00"\n'
+            "    coupon = coupon_for(config)\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        self.assertIn("c_invalid_quote_coupon_negative_when_quantity_zero", failed)
+        self.assertIn("c_invalid_quote_coupon_garbage_when_quantity_zero", failed)
+        self.assertNotIn("c_invalid_quote_coupon_negative", failed)
 
 
 if __name__ == "__main__":

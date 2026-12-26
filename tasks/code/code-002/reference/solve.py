@@ -9,22 +9,37 @@ def overlaps(a_start, a_end, b_start, b_end):
     return a_start < b_end and b_start < a_end
 '''
 
-AVAILABILITY = '''"""Capacity accounting for confirmed bookings."""
+AVAILABILITY = '''"""Peak concurrent capacity accounting for confirmed bookings."""
 from intervals import overlaps
 
 
-def occupancy(records, resource, start, end):
-    total = 0
+def peak_occupancy(records, resource, start, end):
+    events = []
     for record in records:
         if record.get("resource") != resource or record.get("status") != "confirmed":
             continue
-        if overlaps(start, end, record["start"], record["end"]):
-            total += record["quantity"]
-    return total
+        if not overlaps(start, end, record["start"], record["end"]):
+            continue
+        clipped_start = max(start, record["start"])
+        clipped_end = min(end, record["end"])
+        if clipped_start >= clipped_end:
+            continue
+        events.append((clipped_start, record["quantity"]))
+        events.append((clipped_end, -record["quantity"]))
+    # Sorting (end, -quantity) before (end, +quantity) at the same instant keeps
+    # the [start, end) half-open convention at touching boundaries.
+    events.sort()
+    current = 0
+    peak = 0
+    for _, delta in events:
+        current += delta
+        if current > peak:
+            peak = current
+    return peak
 '''
 
 RESERVATION = '''"""Idempotent booking entry point for shared laboratory equipment."""
-from availability import occupancy
+from availability import peak_occupancy
 
 
 def _minute(value, name):
@@ -65,7 +80,7 @@ def reserve(existing, request, capacities):
     quantity = request.get("quantity")
     if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
         raise ValueError("quantity must be a positive integer")
-    if occupancy(existing, resource, start, end) + quantity > capacity:
+    if peak_occupancy(existing, resource, start, end) + quantity > capacity:
         raise ValueError("insufficient capacity")
 
     record = {

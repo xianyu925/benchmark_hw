@@ -74,6 +74,7 @@ GROUP_SPECS = [
     ("deny_precedence", "goal", "deny 覆盖 allow 且与顺序无关，禁用规则被忽略"),
     ("field_matching", "goal", "主体/组/动作/资源模式及通配边界"),
     ("condition_operators", "goal", "各条件运算符、缺键语义与 AND 组合"),
+    ("group_closure_and_new_ops", "goal", "组继承传递闭包与 lt/gt/not_in 条件运算"),
     ("empty_lists_and_combinations", "goal", "空列表、多规则组合与顺序无关"),
     ("type_safety_edges", "constraint", "条件严格类型比较与异常安全边界"),
     ("public_samples", "constraint", "task_dir/input 中公开样例的期望全部满足"),
@@ -104,6 +105,10 @@ def _rule(effect="allow", principals=("*",), actions=("*",), resources=("*",), c
 
 def _policy(*rules):
     return {"rules": list(rules)}
+
+
+def _policy_groups(group_parents, *rules):
+    return {"rules": list(rules), "group_parents": dict(group_parents)}
 
 
 def _cond(op, key, value=_MISSING):
@@ -420,6 +425,158 @@ def _hidden_cases():
     add(g, "combo_reversed_second_allow_gold", _policy(*reversed_combo),
         _request(groups=[], action="docs:write", resource="docs/plan",
                  context={"tenant": "other", "tier": "gold"}), "allow")
+
+    # ------------------------------------------ group closure and new operators
+    g = "group_closure_and_new_ops"
+    # group_parents transitive closure
+    parents = {"editors": ["staff"], "staff": ["all"]}
+    add(g, "parent_direct", _policy_groups(parents, _rule(principals=["group:staff"])),
+        _request(groups=["editors"]), "allow")
+    add(g, "parent_grandparent", _policy_groups(parents, _rule(principals=["group:all"])),
+        _request(groups=["editors"]), "allow")
+    add(g, "own_group_still_matches", _policy_groups(parents, _rule(principals=["group:editors"])),
+        _request(groups=["editors"]), "allow")
+    add(g, "closure_is_not_downward", _policy_groups(parents, _rule(principals=["group:editors"])),
+        _request(groups=["staff"]), "deny")
+    add(g, "closure_is_not_downward_from_root", _policy_groups(parents, _rule(principals=["group:editors"])),
+        _request(groups=["all"]), "deny")
+    add(g, "unrelated_group_does_not_match", _policy_groups(parents, _rule(principals=["group:auditors"])),
+        _request(groups=["editors"]), "deny")
+    add(g, "multiple_parents_second", _policy_groups({"e": ["x", "y"]}, _rule(principals=["group:y"])),
+        _request(groups=["e"]), "allow")
+    add(g, "parent_name_not_a_key_is_effective",
+        _policy_groups({"a": ["ghost"]}, _rule(principals=["group:ghost"])),
+        _request(groups=["a"]), "allow")
+    add(g, "unknown_request_group_has_no_parents",
+        _policy_groups({"a": ["b"]}, _rule(principals=["group:a"])),
+        _request(groups=["x"]), "deny")
+    add(g, "cycle_terminates_and_matches",
+        _policy_groups({"a": ["b"], "b": ["c"], "c": ["a"]}, _rule(principals=["group:c"])),
+        _request(groups=["a"]), "allow")
+    add(g, "self_parent_terminates",
+        _policy_groups({"a": ["a"]}, _rule(principals=["group:a"])),
+        _request(groups=["a"]), "allow")
+    add(g, "cycle_with_entry_reaches_all",
+        _policy_groups({"entry": ["a"], "a": ["b"], "b": ["a"]}, _rule(principals=["group:b"])),
+        _request(groups=["entry"]), "allow")
+    add(g, "parent_case_sensitive",
+        _policy_groups({"a": ["Staff"]}, _rule(principals=["group:staff"])),
+        _request(groups=["a"]), "deny")
+    add(g, "parent_name_does_not_match_plain_pattern",
+        _policy_groups({"a": ["admins"]}, _rule(principals=["admins"])),
+        _request(principal="alice", groups=["a"]), "deny")
+    add(g, "group_star_literal_via_parent",
+        _policy_groups({"a": ["*"]}, _rule(principals=["group:*"])),
+        _request(groups=["a"]), "allow")
+    add(g, "group_star_never_wildcard_via_parent",
+        _policy_groups({"a": ["b"]}, _rule(principals=["group:*"])),
+        _request(groups=["a"]), "deny")
+    add(g, "inherited_parent_triggers_deny",
+        _policy_groups({"a": ["blocked"]},
+                       _rule(effect="allow", principals=["alice"]),
+                       _rule(effect="deny", principals=["group:blocked"])),
+        _request(groups=["a"]), "deny")
+    add(g, "group_parents_do_not_affect_actions",
+        _policy_groups({"a": ["b"]}, _rule(actions=["b"])),
+        _request(groups=["a"], action="read"), "deny")
+    add(g, "missing_groups_field_no_parent_entry",
+        _policy_groups({"a": ["b"]}, _rule(principals=["group:b"])),
+        {"principal": "alice", "action": "read", "resource": "docs/1"}, "deny")
+    add(g, "group_parents_none_is_empty",
+        {"rules": [_rule(principals=["group:staff"])], "group_parents": None},
+        _request(groups=["editors"]), "deny")
+    add(g, "group_parents_empty_dict_no_inheritance",
+        _policy_groups({}, _rule(principals=["group:staff"])),
+        _request(groups=["editors"]), "deny")
+
+    # lt / gt strict numeric comparisons
+    add(g, "lt_true", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": 4}), "allow")
+    add(g, "lt_equal_is_false", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": 5}), "deny")
+    add(g, "lt_false", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": 6}), "deny")
+    add(g, "lt_missing_key", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={}), "deny")
+    add(g, "lt_float", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": 4.5}), "allow")
+    add(g, "lt_negative", _policy(_condition_rule(_cond("lt", "level", -1))),
+        _request(context={"level": -5}), "allow")
+    add(g, "lt_bool_actual", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": True}), "deny")
+    add(g, "lt_bool_expected", _policy(_condition_rule(_cond("lt", "level", True))),
+        _request(context={"level": 0}), "deny")
+    add(g, "lt_string_actual", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": "4"}), "deny")
+    add(g, "lt_none_actual", _policy(_condition_rule(_cond("lt", "level", 5))),
+        _request(context={"level": None}), "deny")
+    add(g, "gt_true", _policy(_condition_rule(_cond("gt", "level", 5))),
+        _request(context={"level": 6}), "allow")
+    add(g, "gt_equal_is_false", _policy(_condition_rule(_cond("gt", "level", 5))),
+        _request(context={"level": 5}), "deny")
+    add(g, "gt_false", _policy(_condition_rule(_cond("gt", "level", 5))),
+        _request(context={"level": 4}), "deny")
+    add(g, "gt_missing_key", _policy(_condition_rule(_cond("gt", "level", 5))),
+        _request(context={}), "deny")
+    add(g, "gt_float", _policy(_condition_rule(_cond("gt", "level", 5))),
+        _request(context={"level": 5.5}), "allow")
+    add(g, "gt_bool_actual", _policy(_condition_rule(_cond("gt", "level", 0))),
+        _request(context={"level": True}), "deny")
+    add(g, "gt_string_expected", _policy(_condition_rule(_cond("gt", "level", "5"))),
+        _request(context={"level": 6}), "deny")
+    add(g, "gt_and_lt_range_inside", _policy(_condition_rule(_cond("gt", "level", 1), _cond("lt", "level", 5))),
+        _request(context={"level": 3}), "allow")
+    add(g, "gt_and_lt_range_upper_equal_false",
+        _policy(_condition_rule(_cond("gt", "level", 1), _cond("lt", "level", 5))),
+        _request(context={"level": 5}), "deny")
+    add(g, "gt_and_lt_range_lower_equal_false",
+        _policy(_condition_rule(_cond("gt", "level", 1), _cond("lt", "level", 5))),
+        _request(context={"level": 1}), "deny")
+
+    # not_in
+    add(g, "not_in_true", _policy(_condition_rule(_cond("not_in", "tier", ["gold", "platinum"]))),
+        _request(context={"tier": "silver"}), "allow")
+    add(g, "not_in_false", _policy(_condition_rule(_cond("not_in", "tier", ["gold", "platinum"]))),
+        _request(context={"tier": "gold"}), "deny")
+    add(g, "not_in_missing_key", _policy(_condition_rule(_cond("not_in", "tier", ["gold"]))),
+        _request(context={}), "deny")
+    add(g, "not_in_none_present_not_listed", _policy(_condition_rule(_cond("not_in", "tier", ["gold"]))),
+        _request(context={"tier": None}), "allow")
+    add(g, "not_in_none_present_listed", _policy(_condition_rule(_cond("not_in", "tier", [None]))),
+        _request(context={"tier": None}), "deny")
+    add(g, "not_in_expected_string_is_invalid",
+        _policy(_condition_rule(_cond("not_in", "tier", "gold"))),
+        _request(context={"tier": "silver"}), "deny")
+    add(g, "not_in_expected_scalar_is_invalid",
+        _policy(_condition_rule(_cond("not_in", "n", 5))),
+        _request(context={"n": 4}), "deny")
+    add(g, "not_in_expected_dict_is_invalid",
+        _policy(_condition_rule(_cond("not_in", "n", {"a": 1}))),
+        _request(context={"n": 4}), "deny")
+    add(g, "not_in_empty_list_true", _policy(_condition_rule(_cond("not_in", "tier", []))),
+        _request(context={"tier": "gold"}), "allow")
+    add(g, "not_in_strict_int_vs_bool_list", _policy(_condition_rule(_cond("not_in", "v", [True]))),
+        _request(context={"v": 1}), "allow")
+    add(g, "not_in_strict_bool_vs_int_list", _policy(_condition_rule(_cond("not_in", "v", [1]))),
+        _request(context={"v": True}), "allow")
+    add(g, "not_in_strict_int_vs_float_list", _policy(_condition_rule(_cond("not_in", "v", [1.0]))),
+        _request(context={"v": 1}), "deny")
+    add(g, "not_in_strict_nested_bool_array", _policy(_condition_rule(_cond("not_in", "v", [[True]]))),
+        _request(context={"v": [1]}), "allow")
+    add(g, "not_in_strict_nested_equal_array", _policy(_condition_rule(_cond("not_in", "v", [[1]]))),
+        _request(context={"v": [1]}), "deny")
+    add(g, "not_in_and_lt", _policy(_condition_rule(
+        _cond("not_in", "env", ["dev", "test"]), _cond("lt", "level", 5))),
+        _request(context={"env": "prod", "level": 3}), "allow")
+    add(g, "not_in_and_lt_fails_when_listed", _policy(_condition_rule(
+        _cond("not_in", "env", ["dev", "test"]), _cond("lt", "level", 5))),
+        _request(context={"env": "dev", "level": 3}), "deny")
+    add(g, "not_in_under_deny_rule", _policy(
+        _rule(effect="allow"), _rule(effect="deny", conditions=[_cond("not_in", "env", ["prod"])])),
+        _request(context={"env": "prod"}), "allow")
+    add(g, "not_in_under_deny_rule_blocks", _policy(
+        _rule(effect="allow"), _rule(effect="deny", conditions=[_cond("not_in", "env", ["prod"])])),
+        _request(context={"env": "staging"}), "deny")
 
     # ----------------------------------------------------------- type safety edges
     g = "type_safety_edges"

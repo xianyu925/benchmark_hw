@@ -29,8 +29,8 @@ def _run(command, cwd, timeout=60):
 
 # Independent correct implementation: a single self-contained function that
 # never imports intervals.py or availability.py (which stay at their original
-# buggy versions in this test).  It uses max/min overlap, validates inline and
-# adds an extra non-contract key to new records.
+# buggy versions in this test).  It computes peak concurrent occupancy with a
+# sweep line, validates inline and adds an extra non-contract key to new records.
 ALT_RESERVATION = '''"""Independent single-module implementation used by the regression test."""
 
 
@@ -62,13 +62,25 @@ def reserve(existing, request, capacities):
         raise ValueError("start, end and quantity must be integers")
     if start >= end:
         raise ValueError("start must be before end")
-    used = 0
+    events = []
     for record in existing:
         if record.get("resource") != resource or record.get("status") != "confirmed":
             continue
-        if max(start, record.get("start")) < min(end, record.get("end")):
-            used += record.get("quantity", 0)
-    if used + quantity > capacity:
+        left = max(start, record.get("start"))
+        right = min(end, record.get("end"))
+        if left < right:
+            events.append((left, 1, record.get("quantity", 0)))
+            events.append((right, -1, record.get("quantity", 0)))
+    # Sweep line: at a shared coordinate the end event (-1) sorts before the
+    # start event (+1), so touching half-open intervals never stack.
+    events.sort(key=lambda item: (item[0], item[1]))
+    active = 0
+    peak = 0
+    for _, direction, amount in events:
+        active += direction * amount
+        if active > peak:
+            peak = active
+    if peak + quantity > capacity:
         raise ValueError("capacity exceeded")
     record = {
         "request_id": request_id,
@@ -191,20 +203,21 @@ class Code002Tests(unittest.TestCase):
         app = next(item for item in result["checks"] if item["id"] == "c_app_entry_runs")
         self.assertTrue(app["passed"], "the shipped app.py demo should still run before any fix")
 
-    def test_04_closed_interval_adjacency_regression_is_rejected(self):
+    def test_04_touching_intervals_stacking_regression_is_rejected(self):
+        # Treating the shared endpoint as simultaneous occupancy (start events
+        # before end events at the same instant) stacks touching records.
         workspace = self.make_workspace()
         self.replace_in_file(
-            workspace / "intervals.py",
-            "    return a_start < b_end and b_start < a_end\n",
-            "    return a_start <= b_end and b_start <= a_end\n",
+            workspace / "availability.py",
+            "    events.sort()\n",
+            "    events.sort(key=lambda item: (item[0], -item[1]))\n",
         )
         result = self.run_checker(workspace)
         self.assertEqual(result["checker_status"], "ok")
         self.assert_check_contract(result)
         self.assertFalse(result["checker_success"])
         failed = self.failed_ids(result)
-        self.assertIn("g_adjacent_end_equals_start", failed)
-        self.assertIn("g_adjacent_before", failed)
+        self.assertIn("g_peak_adjacent_humps", failed)
         self.assertNotIn("g_exact_capacity_fit", failed)
         self.assertNotIn("g_partial_overlap_within_capacity", failed)
 
@@ -224,7 +237,7 @@ class Code002Tests(unittest.TestCase):
             "            hit = record\n"
         )
         old_capacity = (
-            "    if occupancy(existing, resource, start, end) + quantity > capacity:\n"
+            "    if peak_occupancy(existing, resource, start, end) + quantity > capacity:\n"
             "        raise ValueError(\"insufficient capacity\")\n"
         )
         new_capacity = old_capacity + (
@@ -253,8 +266,10 @@ class Code002Tests(unittest.TestCase):
         workspace = self.make_workspace()
         self.replace_in_file(
             workspace / "availability.py",
-            "            total += record[\"quantity\"]\n",
-            "            total += 1\n",
+            "        events.append((clipped_start, record[\"quantity\"]))\n"
+            "        events.append((clipped_end, -record[\"quantity\"]))\n",
+            "        events.append((clipped_start, 1))\n"
+            "        events.append((clipped_end, -1))\n",
         )
         result = self.run_checker(workspace)
         self.assertEqual(result["checker_status"], "ok")
@@ -269,7 +284,7 @@ class Code002Tests(unittest.TestCase):
             "c_cancelled_does_not_hide_confirmed_overflow",
         ):
             self.assertIn(check_id, failed)
-        self.assertNotIn("g_multi_overlap_sum_within", failed)
+        self.assertNotIn("g_peak_over_adjacent_slices", failed)
         self.assertNotIn("g_exact_capacity_fit", failed)
 
     def test_07_missing_syntax_error_and_raising_candidates_fail_cleanly(self):
@@ -339,6 +354,126 @@ class Code002Tests(unittest.TestCase):
             self.assertTrue(all(not item["passed"] for item in result["checks"]))
             self.assertEqual(result["checks"][0]["kind"], "goal")
             self.assertTrue(any("超时" in item["message"] for item in result["checks"]))
+
+    def test_10_old_sum_over_overlap_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "availability.py",
+            "    events = []\n"
+            "    for record in records:\n"
+            "        if record.get(\"resource\") != resource or record.get(\"status\") != \"confirmed\":\n"
+            "            continue\n"
+            "        if not overlaps(start, end, record[\"start\"], record[\"end\"]):\n"
+            "            continue\n"
+            "        clipped_start = max(start, record[\"start\"])\n"
+            "        clipped_end = min(end, record[\"end\"])\n"
+            "        if clipped_start >= clipped_end:\n"
+            "            continue\n"
+            "        events.append((clipped_start, record[\"quantity\"]))\n"
+            "        events.append((clipped_end, -record[\"quantity\"]))\n"
+            "    # Sorting (end, -quantity) before (end, +quantity) at the same instant keeps\n"
+            "    # the [start, end) half-open convention at touching boundaries.\n"
+            "    events.sort()\n"
+            "    current = 0\n"
+            "    peak = 0\n"
+            "    for _, delta in events:\n"
+            "        current += delta\n"
+            "        if current > peak:\n"
+            "            peak = current\n"
+            "    return peak\n",
+            "    total = 0\n"
+            "    for record in records:\n"
+            "        if record.get(\"resource\") != resource or record.get(\"status\") != \"confirmed\":\n"
+            "            continue\n"
+            "        if overlaps(start, end, record[\"start\"], record[\"end\"]):\n"
+            "            total += record[\"quantity\"]\n"
+            "    return total\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        for check_id in (
+            "g_peak_disjoint_segments_within_span",
+            "g_peak_adjacent_humps",
+            "g_peak_narrow_request_between_humps",
+            "g_peak_request_plus_peak_exact",
+        ):
+            self.assertIn(check_id, failed)
+        self.assertNotIn("c_exact_capacity_plus_one", failed, "sum rule still rejects real overflows")
+        self.assertNotIn("g_exact_capacity_fit", failed)
+
+    def test_11_status_or_resource_filter_removed_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "availability.py",
+            "        if record.get(\"resource\") != resource or record.get(\"status\") != \"confirmed\":\n"
+            "            continue\n",
+            "        if False:\n"
+            "            continue\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        for check_id in (
+            "g_cancelled_not_counted",
+            "g_cancelled_and_other_resource_ignored",
+            "g_different_resource_independent",
+            "g_peak_other_resource_hump_ignored",
+        ):
+            self.assertIn(check_id, failed)
+        self.assertNotIn("g_exact_capacity_fit", failed)
+
+    def test_12_peak_ignoring_request_quantity_regression_is_rejected(self):
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "reservation.py",
+            "    if peak_occupancy(existing, resource, start, end) + quantity > capacity:\n",
+            "    if peak_occupancy(existing, resource, start, end) > capacity:\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        for check_id in (
+            "c_single_quantity_exceeds_capacity",
+            "c_capacity_zero",
+            "c_peak_request_quantity_alone_at_hump",
+            "c_exact_capacity_plus_one",
+        ):
+            self.assertIn(check_id, failed)
+        self.assertIn("c_peak_narrow_request_at_hump", failed)
+        self.assertNotIn("g_exact_capacity_fit", failed)
+
+    def test_13_single_record_max_instead_of_peak_is_rejected(self):
+        # Taking the largest overlapping record instead of summing records that
+        # are concurrently active misses stacked occupancy.
+        workspace = self.make_workspace()
+        self.replace_in_file(
+            workspace / "availability.py",
+            "    events.sort()\n"
+            "    current = 0\n"
+            "    peak = 0\n"
+            "    for _, delta in events:\n"
+            "        current += delta\n"
+            "        if current > peak:\n"
+            "            peak = current\n"
+            "    return peak\n",
+            "    return max((abs(delta) for _, delta in events), default=0)\n",
+        )
+        result = self.run_checker(workspace)
+        self.assertEqual(result["checker_status"], "ok")
+        self.assert_check_contract(result)
+        self.assertFalse(result["checker_success"])
+        failed = self.failed_ids(result)
+        self.assertIn("c_multi_overlap_over_capacity", failed)
+        self.assertIn("c_multi_overlap_over_capacity_three_records", failed)
+        self.assertNotIn("c_exact_capacity_plus_one", failed, "a single record is unaffected")
+        self.assertNotIn("g_exact_capacity_fit", failed)
 
 
 if __name__ == "__main__":

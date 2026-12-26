@@ -8,7 +8,7 @@
 - `app.py`：用 `sample_webhooks.json` 中的样例打印结果
 - `sample_webhooks.json`：公开样例（只读，不得修改）
 
-当前实现在字节编码、头大小写、签名格式、时间窗边界、未来时间、nonce 记录顺序、常量时间比较等方面存在跨模块缺陷。请修复源代码，使下列规格全部成立。
+当前实现在字节编码、头大小写、签名格式、多段签名、密钥轮换、时间窗边界、未来时间、nonce 记录顺序、常量时间比较等方面存在跨模块缺陷。请修复源代码，使下列规格全部成立。
 
 ## 公开接口与允许的修改
 
@@ -31,14 +31,15 @@
 |---|---|---|
 | `headers` | `dict`（键为 str，取值任意） | 返回 `False` |
 | `raw_body` | `bytes` 或 `bytearray`（原始字节，不解析、不解码） | 返回 `False` |
-| `secret` | **非空**的 `bytes` 或 `bytearray` | 返回 `False` |
+| `secret` | **非空**的 `bytes`/`bytearray`，或 **1..3 个**非空 `bytes`/`bytearray` 组成的非空 `list`/`tuple`（密钥轮换） | 返回 `False` |
 | `now` | `int`（不能是 `bool`），Unix 秒 | 返回 `False` |
 | `nonces` | `dict`（可变重放缓存，键为 str，值为接受时的 `now`） | 返回 `False` |
 | `tolerance` | 非负 `int`（不能是 `bool`），默认 `300` | 返回 `False` |
 
-- `secret` 为 `str`、`None`、`int` 或空 `b""` 都必须返回 `False`。
+- 单个 `secret` 为 `str`、`None`、`int` 或空 `b""` 都必须返回 `False`。
+- 密钥轮换：`secret` 还可以是一个 `list` 或 `tuple`，包含 1 到 3 个密钥，每个密钥都必须是非空 `bytes`/`bytearray`。因此空 `list`/`tuple`、超过 3 个元素的列表、含 `str`/`int`/`None`/空 `bytes`/空 `bytearray` 元素的列表，以及其它类型（如 `dict`、`set`）一律返回 `False`（不得抛异常）。
 - `raw_body` 为 `str`、`None` 等必须返回 `False`；`bytearray` 必须可用且按字节内容参与签名。
-- HMAC 的 key 是 `bytes(secret)`；`secret`/`raw_body` 为 `bytearray` 时按其字节内容处理。
+- HMAC 的 key 是 `bytes(secret)`；`secret`/`raw_body` 为 `bytearray` 时按其字节内容处理。轮换列表中每个密钥同样按 `bytes(key)` 使用。
 
 ## 请求头（大小写不敏感）
 
@@ -52,9 +53,12 @@
 
 ### X-Signature 格式
 
-- 值必须严格匹配正则 `\Av1=([0-9a-fA-F]{64})\Z`：小写前缀 `v1=`，之后恰好 64 个十六进制字符（大小写均可），除此之外没有任何字符。
-- 因此 `v1=` 后为空、长度不是 64、含非十六进制字符、含空格/换行/前导或尾随空白、使用 `V1=` 或 `v0=`、缺少前缀、带逗号的多个段（如 `v1=<hex>,v1=<hex>` 或 `v1=<hex>,v2=...`）全部返回 `False`。
-- 合法时，把提供方十六进制转小写，与本地计算的 64 位小写十六进制摘要用 `hmac.compare_digest` 常量时间比较；不相等返回 `False`。
+- 值必须严格匹配正则 `\Av1=[0-9a-fA-F]{64}(?:,v1=[0-9a-fA-F]{64})*\Z`：由一个或多个 `v1=` 段组成，段之间用**恰好一个逗号**分隔，逗号两侧都不能有空白。每段都是小写前缀 `v1=` 加恰好 64 个十六进制字符（大小写均可）。
+- 因此 `v1=` 后为空、长度不是 64、含非十六进制字符、含空格/换行/前导或尾随空白、使用 `V1=` 或 `v0=`、缺少前缀、空段（如 `,`、`v1=...,`、`,v1=...`、`v1=...,,v1=...`）、逗号后带空格（`v1=<hex>, v1=<hex>`）、逗号前带空格（`v1=<hex> ,v1=<hex>`）、换行分隔、或含 `v2=` 等其它前缀的段，全部返回 `False`。
+- 所有段都必须语法合法；只要有一段非法（长度不对、非十六进制、前缀不对等），整个签名头就非法并返回 `False`，即使另一段是一个正确的摘要。
+- 重复的相同段是合法的（例如两个完全相同的 `v1=<hex>` 段）。
+- 合法时，把每个段的十六进制都转为小写，分别与**每个提供密钥**计算出的 64 位小写十六进制摘要用 `hmac.compare_digest` 常量时间比较。只要存在任意一个（段, 密钥）对相等，即视为签名通过；否则返回 `False`。实现可以遍历所有组合而不短路（推荐），也可以比较完所有对后汇总结果。
+- 密钥轮换场景：请求可能用列表中的任意一个密钥（例如旧密钥或新密钥）签名，只要任意段匹配任意密钥就通过；所有组合都不匹配才返回 `False`。
 
 ### X-Timestamp 格式与签名原文
 
@@ -68,7 +72,7 @@
   expected_hex = hmac.new(bytes(secret), signed, hashlib.sha256).hexdigest()
   ```
 
-  不得解析或重序列化 JSON，不得改变 `raw_body` 的编码或换行，不得把时间戳先 `int` 再 `str()` 归一化。
+  不得解析或重序列化 JSON，不得改变 `raw_body` 的编码或换行，不得把时间戳先 `int` 再 `str()` 归一化。每个候选密钥都使用同一份签名原文：`hmac.new(bytes(key), signed, hashlib.sha256).hexdigest()`。
 - 签名通过后仍须检查新鲜度。
 
 ### 新鲜度时间窗
@@ -101,7 +105,8 @@
 
 ## 验收说明
 
-- 验收用可信代码动态生成合法签名并计算期望，覆盖：正确签名 / 篡改 body / 篡改时间戳 / 错误 secret / 缺头 / 头大小写 / 前缀与多段 / 非十六进制 / `bytes` 与 `bytearray` / 边界 `±tolerance` 与 `±(tolerance+1)` / 重放 / 被拒绝请求不消耗 nonce / 多个 nonce 并存 / secret 与 body 类型 / 非法的 `now`、`tolerance`、`nonces` / 过期清理边界 / 原样 nonce 等。
+- **大规模缓存复用与性能契约**：验收包含大规模场景，`nonces` 初始可含约 10 万条仍然活跃（未过期）的条目，并且同一个 `nonces` 字典会在同一 Python 进程中连续传入数千次合法请求（该场景下调用方只通过 `verify` 修改这个字典）。每次接受请求仍必须精确清理所有已过期条目（包括边界 `now - stored == 2 * tolerance` 保留、`== 2 * tolerance + 1` 删除），但清理过期条目的开销不能随活跃条目数量在每次调用时线性增长。所有候选调用（跨隐藏用例合计）必须在 **10 秒**内返回，超时按失败处理；实现可以使用辅助结构/缓存，但不得在 `nonces` 字典中增加额外键或改变其可观察内容。
+- 验收用可信代码动态生成合法签名并计算期望，覆盖：正确签名 / 篡改 body / 篡改时间戳 / 错误 secret / 缺头 / 头大小写 / 前缀与多段 / 多段中含非法段 / 多段任一有效 / 逗号与空白 / 密钥轮换（列表/元组、旧密钥或新密钥签名、列表元素非法或超过 3 个） / 非十六进制 / `bytes` 与 `bytearray` / 边界 `±tolerance` 与 `±(tolerance+1)` / 重放 / 被拒绝请求不消耗 nonce / 多个 nonce 并存 / secret 与 body 类型 / 非法的 `now`、`tolerance`、`nonces` / 过期清理边界 / 原样 nonce / 十万级活跃缓存与数千次复用下的可扩展清理等。
 - 每组隐藏用例分别产出 goal / constraint 检查；另有对 `sample_webhooks.json` 未被改动、返回值为 `bool`、源码含 `compare_digest` 的约束检查。隐藏用例比公开样例多得多。
 
 ## 示例
@@ -116,4 +121,19 @@ headers = {"X-Timestamp": ts_text, "X-Signature": "v1=" + hex_digest, "X-Nonce":
 nonces = {}
 verify(headers, raw, b"whsec_demo_key", 1704000000, nonces) is True   # 接受
 verify(headers, raw, b"whsec_demo_key", 1704000000, nonces) is False  # 同一 nonce 重放
+```
+
+密钥轮换与多段签名示例：
+
+```python
+old_key, new_key = b"whsec_old", b"whsec_new"
+stale_hex = "0" * 64
+headers = {
+    "X-Timestamp": ts_text,
+    # 第一段是旧的无用摘要，第二段用旧密钥签名；提供 [new_key, old_key]
+    "X-Signature": "v1=" + stale_hex + ",v1=" + hex_digest,
+    "X-Nonce": "nonce-2",
+}
+verify(headers, raw, [new_key, old_key], 1704000000, {}) is True
+verify(headers, raw, (new_key,), 1704000000, {}) is False
 ```

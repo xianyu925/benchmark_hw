@@ -58,15 +58,39 @@ def strict_equal(left, right):
     return left == right
 
 
-def match_principal(pattern, request):
+def match_principal(pattern, request, groups=None):
     if not isinstance(pattern, str):
         return False
     if pattern == "*":
         return True
     if pattern.startswith("group:"):
-        groups = request.get("groups") or []
-        return isinstance(groups, list) and pattern[len("group:"):] in groups
+        if groups is None:
+            groups = effective_groups({}, request)
+        return pattern[len("group:"):] in groups
     return pattern == request.get("principal")
+
+
+def effective_groups(policy, request):
+    """Return request groups plus every transitively reachable parent group."""
+    groups = request.get("groups") if isinstance(request, dict) else None
+    if not isinstance(groups, list):
+        return set()
+    parents = policy.get("group_parents") if isinstance(policy, dict) else None
+    if not isinstance(parents, dict):
+        parents = {}
+    effective = set()
+    pending = [group for group in groups if isinstance(group, str)]
+    while pending:
+        name = pending.pop()
+        if name in effective:
+            continue
+        effective.add(name)
+        direct = parents.get(name)
+        if isinstance(direct, list):
+            for parent in direct:
+                if isinstance(parent, str) and parent not in effective:
+                    pending.append(parent)
+    return effective
 
 
 def match_text(value, pattern):
@@ -102,10 +126,20 @@ def match_condition(condition, context):
         if not isinstance(expected, list):
             return False
         return any(strict_equal(actual, item) for item in expected)
-    if op in ("gte", "lte"):
+    if op == "not_in":
+        if not isinstance(expected, list):
+            return False
+        return not any(strict_equal(actual, item) for item in expected)
+    if op in ("gte", "lte", "lt", "gt"):
         if _type_tag(actual) != "number" or _type_tag(expected) != "number":
             return False
-        return actual >= expected if op == "gte" else actual <= expected
+        if op == "gte":
+            return actual >= expected
+        if op == "lte":
+            return actual <= expected
+        if op == "lt":
+            return actual < expected
+        return actual > expected
     return False
 
 
@@ -117,7 +151,7 @@ def match_conditions(conditions, context):
     return all(match_condition(condition, context) for condition in conditions)
 
 
-def rule_matches(rule, request):
+def rule_matches(rule, request, groups=None):
     if not isinstance(rule, dict) or not isinstance(request, dict):
         return False
     principals = rule.get("principals")
@@ -125,7 +159,9 @@ def rule_matches(rule, request):
     resources = rule.get("resources")
     if not isinstance(principals, list) or not isinstance(actions, list) or not isinstance(resources, list):
         return False
-    if not any(match_principal(pattern, request) for pattern in principals):
+    if groups is None:
+        groups = effective_groups({}, request)
+    if not any(match_principal(pattern, request, groups) for pattern in principals):
         return False
     action = request.get("action")
     resource = request.get("resource")
@@ -139,16 +175,17 @@ def rule_matches(rule, request):
 
 EVALUATOR = '''"""Evaluate access requests against a policy document."""
 from policy import ALLOW, DENY, effect_of, is_enabled, rules_of
-from matcher import rule_matches
+from matcher import effective_groups, rule_matches
 
 
 def decide(policy, request):
     """Return "allow" or "deny" for one request."""
     allowed = False
+    groups = effective_groups(policy, request)
     for rule in rules_of(policy):
         if not is_enabled(rule):
             continue
-        if not rule_matches(rule, request):
+        if not rule_matches(rule, request, groups):
             continue
         effect = effect_of(rule)
         if effect == DENY:

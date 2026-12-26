@@ -56,11 +56,27 @@ def _same(left, right):
     return left == right
 
 
-def _principal(pattern, request):
+def _effective(policy, request):
+    groups = request.get("groups") or []
+    parents = policy.get("group_parents") or {}
+    seen = set()
+    pending = [name for name in groups if isinstance(name, str)]
+    while pending:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        for parent in parents.get(name, []) or []:
+            if isinstance(parent, str) and parent not in seen:
+                pending.append(parent)
+    return seen
+
+
+def _principal(pattern, request, effective):
     if pattern == "*":
         return True
     if pattern.startswith("group:"):
-        return pattern[6:] in (request.get("groups") or [])
+        return pattern[6:] in effective
     return pattern == request.get("principal")
 
 
@@ -87,19 +103,28 @@ def _condition(condition, context):
         return not _same(actual, expected)
     if op == "in":
         return isinstance(expected, list) and any(_same(actual, item) for item in expected)
-    if op in ("gte", "lte"):
+    if op == "not_in":
+        return isinstance(expected, list) and not any(_same(actual, item) for item in expected)
+    if op in ("gte", "lte", "lt", "gt"):
         if _tag(actual) != "number" or _tag(expected) != "number":
             return False
-        return actual >= expected if op == "gte" else actual <= expected
+        if op == "gte":
+            return actual >= expected
+        if op == "lte":
+            return actual <= expected
+        if op == "lt":
+            return actual < expected
+        return actual > expected
     return False
 
 
 def decide(policy, request):
     allowed = False
+    effective = _effective(policy, request)
     for rule in policy.get("rules", []):
         if rule.get("enabled", True) is False:
             continue
-        if not any(_principal(p, request) for p in rule.get("principals", [])):
+        if not any(_principal(p, request, effective) for p in rule.get("principals", [])):
             continue
         if not any(_prefix_match(request.get("action", ""), p) for p in rule.get("actions", [])):
             continue
@@ -326,6 +351,103 @@ class Code003Tests(unittest.TestCase):
         self.assert_rejected(result)
         self.assertFalse(self.check_by_id(result, "protected_input")["passed"])
         self.assertTrue(self.check_by_id(result, "decision_basics")["passed"])
+
+    def test_10_group_parents_not_transitive_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "matcher.py",
+            "        direct = parents.get(name)\n"
+            "        if isinstance(direct, list):\n"
+            "            for parent in direct:\n"
+            "                if isinstance(parent, str) and parent not in effective:\n"
+            "                    pending.append(parent)\n",
+            "        if False:\n"
+            "            pending.append(None)\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "group_closure_and_new_ops")["passed"])
+        self.assertFalse(self.check_by_id(result, "public_samples")["passed"])
+        self.assertTrue(self.check_by_id(result, "decision_basics")["passed"])
+        self.assertTrue(self.check_by_id(result, "field_matching")["passed"])
+
+    def test_11_group_cycle_without_visited_set_is_rejected_cleanly(self):
+        run = self.fresh_reference()
+        path = run / "workspace" / "matcher.py"
+        text = path.read_text(encoding="utf-8")
+        start = text.index("def effective_groups(policy, request):")
+        end = text.index("def match_text(", start)
+        broken = (
+            "def effective_groups(policy, request):\n"
+            "    groups = request.get(\"groups\") if isinstance(request, dict) else None\n"
+            "    if not isinstance(groups, list):\n"
+            "        return set()\n"
+            "    parents = policy.get(\"group_parents\") if isinstance(policy, dict) else None\n"
+            "    if not isinstance(parents, dict):\n"
+            "        parents = {}\n"
+            "    result = set()\n"
+            "    def visit(name):\n"
+            "        result.add(name)\n"
+            "        for parent in parents.get(name) or []:\n"
+            "            visit(parent)\n"
+            "    for name in groups:\n"
+            "        visit(name)\n"
+            "    return result\n"
+            "\n\n"
+        )
+        path.write_text(text[:start] + broken + text[end:], encoding="utf-8")
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "group_closure_and_new_ops")["passed"])
+        self.assertTrue(self.check_by_id(result, "decision_basics")["passed"])
+
+    def test_12_lt_treated_as_lte_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "matcher.py",
+            "            return actual < expected\n",
+            "            return actual <= expected\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "group_closure_and_new_ops")["passed"])
+        self.assertTrue(self.check_by_id(result, "condition_operators")["passed"])
+
+    def test_13_gt_treated_as_gte_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "matcher.py",
+            "        return actual > expected\n",
+            "        return actual >= expected\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "group_closure_and_new_ops")["passed"])
+        self.assertTrue(self.check_by_id(result, "condition_operators")["passed"])
+
+    def test_14_not_in_with_python_equality_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "matcher.py",
+            "        return not any(strict_equal(actual, item) for item in expected)\n",
+            "        return actual not in expected\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "group_closure_and_new_ops")["passed"])
+        self.assertTrue(self.check_by_id(result, "type_safety_edges")["passed"])
+
+    def test_15_not_in_missing_key_treated_as_true_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "matcher.py",
+            "    if not present:\n        return False\n",
+            "    if not present:\n        return op == \"not_in\"\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "group_closure_and_new_ops")["passed"])
+        self.assertTrue(self.check_by_id(result, "condition_operators")["passed"])
 
 
 if __name__ == "__main__":

@@ -27,6 +27,10 @@ NOW = 1704000000
 TOL = 300
 BODY = b'{"event":"invoice.paid","id":"evt_0042","amount":4200}'
 NONCE = "nonce-0042"
+ROT_OLD = b"whsec_previous_rotation_key"
+ROT_NEW = b"whsec_current_rotation_key"
+ROT_THIRD = b"whsec_third_rotation_key"
+ROT_FOURTH = b"whsec_fourth_rotation_key"
 
 GROUP_SPECS = [
     ("valid_signatures", "goal", "合法签名的接受、原始字节与时间窗内边界"),
@@ -36,6 +40,7 @@ GROUP_SPECS = [
     ("state_transitions", "constraint", "nonces 仅在接受时变更且过期清理精确"),
     ("types_and_errors", "constraint", "secret/body/now/tolerance/nonces 类型边界且不抛异常"),
     ("public_samples", "constraint", "task_dir/input 中公开样例的期望全部满足"),
+    ("nonce_cleanup_scale", "constraint", "大规模复用 nonce 缓存时过期清理仍可扩展且结果精确"),
 ]
 EXTRA_SPECS = [
     ("returned_bool", "constraint", "所有 verify 调用都返回真正的 bool 且不抛异常"),
@@ -66,6 +71,27 @@ def make_body(step):
     return base64.b64decode(step["body_b64"])
 
 
+def make_secret_item(item):
+    kind = item.get("kind", "bytes")
+    if kind == "bytes":
+        return base64.b64decode(item["b64"])
+    if kind == "bytearray":
+        return bytearray(base64.b64decode(item["b64"]))
+    if kind == "str":
+        return item.get("text", "text")
+    if kind == "empty_bytes":
+        return b""
+    if kind == "empty_bytearray":
+        return bytearray()
+    if kind == "none":
+        return None
+    if kind == "int":
+        return 12345
+    if kind == "nested":
+        return [base64.b64decode(item["b64"])]
+    return base64.b64decode(item["b64"])
+
+
 def make_secret(step):
     kind = step.get("secret_kind", "bytes")
     if kind == "bytes":
@@ -80,6 +106,14 @@ def make_secret(step):
         return None
     if kind == "int":
         return 12345
+    if kind == "list":
+        return [make_secret_item(item) for item in step["secret_items"]]
+    if kind == "tuple":
+        return tuple(make_secret_item(item) for item in step["secret_items"])
+    if kind == "dict":
+        return {"key": b"x"}
+    if kind == "set":
+        return {b"x"}
     return base64.b64decode(step["secret_b64"])
 
 
@@ -118,6 +152,15 @@ def main():
         kind = case.get("nonces_kind", "dict")
         if kind == "dict":
             nonces = dict(case.get("nonces", {}))
+            bulk = case.get("nonces_bulk")
+            if bulk:
+                base = bulk["base"]
+                for index in range(bulk.get("active", 0)):
+                    nonces["seed-%d" % index] = base
+                for name, offset in bulk.get("boundary", {}).items():
+                    nonces[name] = base + offset
+                for index in range(bulk.get("expired", 0)):
+                    nonces["old-%d" % index] = base - bulk.get("expired_offset", 1000)
         elif kind == "none":
             nonces = None
         else:
@@ -136,12 +179,32 @@ def main():
                 row["results"].append(None)
                 row["errors"].append(type(exc).__name__ + ": " + str(exc)[:200])
                 break
+        summary_spec = case.get("nonces_summary")
         if isinstance(nonces, dict):
             try:
-                final = {}
-                for key, value in nonces.items():
-                    final[str(key)] = value
-                row["final_nonces"] = final
+                if summary_spec:
+                    probes = summary_spec.get("probe_keys", [])
+                    prefixes = summary_spec.get("prefixes", [])
+                    row["final_nonces"] = None
+                    row["nonces_summary"] = {
+                        "len": len(nonces),
+                        "present": {key: key in nonces for key in probes},
+                        "values": {
+                            key: nonces.get(key, "__MISSING__") for key in probes
+                        },
+                        "prefix_counts": {
+                            prefix: sum(
+                                1 for key in nonces
+                                if isinstance(key, str) and key.startswith(prefix)
+                            )
+                            for prefix in prefixes
+                        },
+                    }
+                else:
+                    final = {}
+                    for key, value in nonces.items():
+                        final[str(key)] = value
+                    row["final_nonces"] = final
             except BaseException:
                 row["final_nonces"] = None
         results.append(row)
@@ -171,7 +234,7 @@ def _headers(ts_text, body=BODY, secret=SECRET, nonce=NONCE, signature=None, enc
 
 
 def _step(headers, *, body=BODY, body_kind="bytes", body_text=None,
-          secret=SECRET, secret_kind="bytes", secret_text=None,
+          secret=SECRET, secret_kind="bytes", secret_text=None, secret_items=None,
           now=NOW, tolerance=None, pass_tolerance=False, headers_kind="dict"):
     step = {"headers_kind": headers_kind, "headers": headers if headers_kind == "dict" else None,
             "body_kind": body_kind, "secret_kind": secret_kind, "now": now}
@@ -183,10 +246,21 @@ def _step(headers, *, body=BODY, body_kind="bytes", body_text=None,
         step["secret_b64"] = _b64(secret)
     if secret_kind == "str":
         step["secret_text"] = secret_text
+    if secret_kind in ("list", "tuple"):
+        step["secret_items"] = list(secret_items or [])
     if pass_tolerance:
         step["pass_tolerance"] = True
         step["tolerance"] = tolerance
     return step
+
+
+def _key_item(data, kind="bytes"):
+    if kind in ("bytes", "bytearray", "nested"):
+        raw = data if isinstance(data, (bytes, bytearray)) else b"nested-key"
+        return {"kind": kind, "b64": _b64(raw)}
+    if kind == "str":
+        return {"kind": "str", "text": data}
+    return {"kind": kind}
 
 
 def _next_state(start, nonce, now, tolerance):
@@ -205,6 +279,87 @@ def _without(mapping, *keys):
     for key in keys:
         result.pop(key, None)
     return result
+
+
+def _large_nonce_case():
+    """Large reusable cache: 100k+ active entries and thousands of accepted calls."""
+    base_now = NOW
+    tolerance = DEFAULT_TOLERANCE
+    accepted = 5000
+    probe_keys = [
+        "seed-0", "seed-99999", "boundary-active", "boundary-expired",
+        "old-0", "old-1999", "new-0", "new-4999", "new-bad",
+    ]
+    prefixes = ["seed-", "old-", "new-"]
+    expected_results = [True] * accepted + [False, False]
+    steps = []
+    signature = _sign(str(base_now), BODY, SECRET)
+    for index in range(accepted):
+        nonce = "new-%d" % index
+        headers = {
+            "X-Signature": signature,
+            "X-Timestamp": str(base_now),
+            "X-Nonce": nonce,
+        }
+        steps.append(_step(headers, now=base_now))
+    # Replay of the first accepted nonce: rejected, cache must not be cleaned/changed.
+    replay_headers = {
+        "X-Signature": signature,
+        "X-Timestamp": str(base_now),
+        "X-Nonce": "new-0",
+    }
+    steps.append(_step(replay_headers, now=base_now))
+    # Bad signature with a fresh nonce: rejected, new-bad must not be stored.
+    bad_headers = {
+        "X-Signature": "v1=" + "0" * 64,
+        "X-Timestamp": str(base_now),
+        "X-Nonce": "new-bad",
+    }
+    steps.append(_step(bad_headers, now=base_now))
+    active_len = 100000 + 1 + accepted
+    expected_summary = {
+        "len": active_len,
+        "present": {
+            key: key in {
+                "seed-0", "seed-99999", "boundary-active", "new-0", "new-4999"
+            }
+            for key in probe_keys
+        },
+        "values": {
+            "seed-0": base_now,
+            "seed-99999": base_now,
+            "boundary-active": base_now - 600,
+            "boundary-expired": "__MISSING__",
+            "old-0": "__MISSING__",
+            "old-1999": "__MISSING__",
+            "new-0": base_now,
+            "new-4999": base_now,
+            "new-bad": "__MISSING__",
+        },
+        "prefix_counts": {"seed-": 100000, "old-": 0, "new-": accepted},
+    }
+    return {
+        "id": "nonce_cleanup_scale.bulk_reuse",
+        "group": "nonce_cleanup_scale",
+        "steps": steps,
+        "nonces": {},
+        "nonces_kind": "dict",
+        "nonces_bulk": {
+            "base": base_now,
+            "active": 100000,
+            "expired": 2000,
+            "expired_offset": 1000,
+            "boundary": {
+                "boundary-active": -2 * tolerance,
+                "boundary-expired": -(2 * tolerance + 1),
+            },
+        },
+        "nonces_summary": {"probe_keys": probe_keys, "prefixes": prefixes},
+        "expected": expected_results,
+        "expected_nonces": None,
+        "expected_summary": expected_summary,
+        "check_nonces": False,
+    }
 
 
 def _hidden_cases():
@@ -294,6 +449,69 @@ def _hidden_cases():
     add(g, "valid_leading_zero_timestamp_raw_signed",
         _step(_headers(leading_zero, nonce="nonce-leading-zero")), True,
         expected_nonces={"nonce-leading-zero": NOW})
+    # multi-segment signatures: any segment may match
+    wrong_a = "v1=" + "0" * 64
+    wrong_b = "v1=" + "a" * 64
+    add(g, "valid_two_segments_first_matches",
+        _step(_headers(str(NOW), signature=signature + "," + wrong_a, nonce="nonce-multi-first")), True,
+        expected_nonces={"nonce-multi-first": NOW})
+    add(g, "valid_two_segments_second_matches",
+        _step(_headers(str(NOW), signature=wrong_a + "," + signature, nonce="nonce-multi-second")), True,
+        expected_nonces={"nonce-multi-second": NOW})
+    add(g, "valid_three_segments_middle_matches",
+        _step(_headers(str(NOW), signature=wrong_a + "," + signature + "," + wrong_b, nonce="nonce-multi-mid")), True,
+        expected_nonces={"nonce-multi-mid": NOW})
+    add(g, "valid_duplicate_identical_segments",
+        _step(_headers(str(NOW), signature=signature + "," + signature, nonce="nonce-multi-dup")), True,
+        expected_nonces={"nonce-multi-dup": NOW})
+    add(g, "valid_multi_mixed_case_hex",
+        _step(_headers(str(NOW), signature=wrong_a + ",v1=" + base_hex.upper(), nonce="nonce-multi-upper")), True,
+        expected_nonces={"nonce-multi-upper": NOW})
+    add(g, "valid_multi_all_wrong_shape_ok_but_none_match",
+        _step(_headers(str(NOW), signature=wrong_a + "," + wrong_b, nonce="nonce-multi-none")), False)
+    # secret rotation
+    old_sig = _sign(str(NOW), secret=ROT_OLD)
+    new_sig = _sign(str(NOW), secret=ROT_NEW)
+    add(g, "valid_rotation_old_key_in_list",
+        _step(_headers(str(NOW), secret=ROT_OLD, signature=old_sig, nonce="nonce-rot-old-list"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD)]), True,
+        expected_nonces={"nonce-rot-old-list": NOW})
+    add(g, "valid_rotation_new_key_in_list",
+        _step(_headers(str(NOW), secret=ROT_NEW, signature=new_sig, nonce="nonce-rot-new-list"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD)]), True,
+        expected_nonces={"nonce-rot-new-list": NOW})
+    add(g, "valid_rotation_tuple_of_bytearrays",
+        _step(_headers(str(NOW), secret=ROT_OLD, signature=old_sig, nonce="nonce-rot-tuple-ba"),
+              secret_kind="tuple",
+              secret_items=[_key_item(ROT_NEW, "bytearray"), _key_item(ROT_OLD, "bytearray")]), True,
+        expected_nonces={"nonce-rot-tuple-ba": NOW})
+    add(g, "valid_rotation_three_keys_third_matches",
+        _step(_headers(str(NOW), secret=ROT_THIRD, signature=_sign(str(NOW), secret=ROT_THIRD),
+                       nonce="nonce-rot-three"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD), _key_item(ROT_THIRD)]), True,
+        expected_nonces={"nonce-rot-three": NOW})
+    add(g, "valid_rotation_mixed_bytes_bytearray",
+        _step(_headers(str(NOW), secret=ROT_OLD, signature=old_sig, nonce="nonce-rot-mixed"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW, "bytearray"), _key_item(ROT_OLD, "bytes")]), True,
+        expected_nonces={"nonce-rot-mixed": NOW})
+    add(g, "valid_rotation_single_element_list",
+        _step(_headers(str(NOW), secret=ROT_NEW, signature=new_sig, nonce="nonce-rot-single-list"),
+              secret_kind="list", secret_items=[_key_item(ROT_NEW)]), True,
+        expected_nonces={"nonce-rot-single-list": NOW})
+    add(g, "valid_rotation_single_element_tuple",
+        _step(_headers(str(NOW), secret=ROT_NEW, signature=new_sig, nonce="nonce-rot-single-tuple"),
+              secret_kind="tuple", secret_items=[_key_item(ROT_NEW)]), True,
+        expected_nonces={"nonce-rot-single-tuple": NOW})
+    add(g, "valid_rotation_combined_with_multi_segment",
+        _step(_headers(str(NOW), secret=ROT_OLD,
+                       signature=wrong_a + "," + old_sig, nonce="nonce-rot-multi"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD)]), True,
+        expected_nonces={"nonce-rot-multi": NOW})
 
     # ------------------------------------------------------------- signature forgery
     g = "signature_forgery"
@@ -306,6 +524,10 @@ def _hidden_cases():
     add(g, "tampered_timestamp_header", _step(changed_ts), False)
     wrong_secret_headers = _headers(str(NOW), secret=b"another-secret", nonce="nonce-wrong-secret")
     add(g, "wrong_secret", _step(wrong_secret_headers), False)
+    add(g, "rotation_wrong_key_list",
+        _step(_headers(str(NOW), secret=b"other-key", nonce="nonce-rot-wrong"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD)]), False)
     add(g, "missing_signature_header", _step(_without(good, "X-Signature")), False)
     add(g, "missing_timestamp_header", _step(_without(good, "X-Timestamp")), False)
     add(g, "missing_nonce_header", _step(_without(good, "X-Nonce")), False)
@@ -334,10 +556,28 @@ def _hidden_cases():
         _step(_headers(str(NOW), signature="v1=")), False)
     add(g, "signature_empty_string",
         _step(_headers(str(NOW), signature="")), False)
-    add(g, "signature_multiple_v1_segments",
-        _step(_headers(str(NOW), signature=signature + "," + signature)), False)
+    add(g, "signature_multi_one_invalid_hex_segment",
+        _step(_headers(str(NOW), signature=signature + ",v1=" + "z" * 64)), False)
+    add(g, "signature_multi_second_short_segment",
+        _step(_headers(str(NOW), signature=signature + ",v1=deadbeef")), False)
+    add(g, "signature_multi_second_missing_prefix",
+        _step(_headers(str(NOW), signature=signature + "," + hex_part)), False)
+    add(g, "signature_multi_second_uppercase_V1",
+        _step(_headers(str(NOW), signature=signature + ",V1=" + hex_part)), False)
     add(g, "signature_multiple_v1_with_space",
         _step(_headers(str(NOW), signature=signature + ", " + signature)), False)
+    add(g, "signature_multi_space_before_comma",
+        _step(_headers(str(NOW), signature=signature + " ," + signature)), False)
+    add(g, "signature_multi_tab_after_comma",
+        _step(_headers(str(NOW), signature=signature + ",\t" + signature)), False)
+    add(g, "signature_multi_newline_after_comma",
+        _step(_headers(str(NOW), signature=signature + ",\n" + signature)), False)
+    add(g, "signature_trailing_comma",
+        _step(_headers(str(NOW), signature=signature + ",")), False)
+    add(g, "signature_leading_comma",
+        _step(_headers(str(NOW), signature="," + signature)), False)
+    add(g, "signature_double_comma",
+        _step(_headers(str(NOW), signature=signature + ",," + signature)), False)
     add(g, "signature_extra_v2_segment",
         _step(_headers(str(NOW), signature=signature + ",v2=deadbeef")), False)
     add(g, "signature_whitespace_inside_hex",
@@ -523,6 +763,63 @@ def _hidden_cases():
     add(g, "secret_int", _step(_headers(str(NOW), nonce="nonce-secret-int"), secret_kind="int"), False)
     add(g, "secret_empty_bytes",
         _step(_headers(str(NOW), b"", secret=b"", nonce="nonce-secret-empty"), secret_kind="empty"), False)
+    add(g, "secret_empty_list",
+        _step(_headers(str(NOW), nonce="nonce-secret-empty-list"),
+              secret_kind="list", secret_items=[]), False)
+    add(g, "secret_empty_tuple",
+        _step(_headers(str(NOW), nonce="nonce-secret-empty-tuple"),
+              secret_kind="tuple", secret_items=[]), False)
+    add(g, "secret_list_empty_bytes_element",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-empty-bytes"),
+              secret_kind="list", secret_items=[_key_item("", "empty_bytes")]), False)
+    add(g, "secret_list_empty_bytearray_element",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-empty-ba"),
+              secret_kind="list", secret_items=[_key_item("", "empty_bytearray")]), False)
+    add(g, "secret_list_mixed_with_empty_bytes",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-mixed-empty"),
+              secret_kind="list",
+              secret_items=[_key_item(SECRET), _key_item("", "empty_bytes")]), False)
+    add(g, "secret_list_signed_with_empty_key",
+        _step(_headers(str(NOW), secret=b"", signature=_sign(str(NOW), secret=b""),
+                       nonce="nonce-secret-list-signed-empty"),
+              secret_kind="list",
+              secret_items=[_key_item(SECRET), _key_item("", "empty_bytes")]), False)
+    add(g, "secret_list_with_str_element",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-str"),
+              secret_kind="list",
+              secret_items=[_key_item(SECRET), _key_item("plain-string", "str")]), False)
+    add(g, "secret_list_with_none_element",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-none"),
+              secret_kind="list",
+              secret_items=[_key_item(SECRET), _key_item("", "none")]), False)
+    add(g, "secret_list_with_int_element",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-int"),
+              secret_kind="list",
+              secret_items=[_key_item(SECRET), _key_item("", "int")]), False)
+    add(g, "secret_list_with_nested_list_element",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-nested"),
+              secret_kind="list",
+              secret_items=[_key_item("", "nested")]), False)
+    add(g, "secret_list_four_keys_rejected",
+        _step(_headers(str(NOW), secret=ROT_FOURTH, signature=_sign(str(NOW), secret=ROT_FOURTH),
+                       nonce="nonce-secret-four-list"),
+              secret_kind="list",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD),
+                            _key_item(ROT_THIRD), _key_item(ROT_FOURTH)]), False)
+    add(g, "secret_tuple_four_keys_rejected",
+        _step(_headers(str(NOW), secret=ROT_FOURTH, signature=_sign(str(NOW), secret=ROT_FOURTH),
+                       nonce="nonce-secret-four-tuple"),
+              secret_kind="tuple",
+              secret_items=[_key_item(ROT_NEW), _key_item(ROT_OLD),
+                            _key_item(ROT_THIRD), _key_item(ROT_FOURTH)]), False)
+    add(g, "secret_list_of_str_only_rejected",
+        _step(_headers(str(NOW), nonce="nonce-secret-list-str-only"),
+              secret_kind="list",
+              secret_items=[_key_item("whsec_demo_key", "str")]), False)
+    add(g, "secret_dict_rejected",
+        _step(_headers(str(NOW), nonce="nonce-secret-dict"), secret_kind="dict"), False)
+    add(g, "secret_set_rejected",
+        _step(_headers(str(NOW), nonce="nonce-secret-set"), secret_kind="set"), False)
     add(g, "raw_body_str",
         _step(_headers(str(NOW), nonce="nonce-body-str"), body_kind="str", body_text=BODY.decode()), False)
     add(g, "raw_body_none",
@@ -550,6 +847,7 @@ def _hidden_cases():
     add(g, "nonces_none", _step(_headers(str(NOW))), False, check_nonces=False, nonces_kind="none")
     add(g, "nonces_list", _step(_headers(str(NOW))), False, check_nonces=False, nonces_kind="list")
 
+    cases.append(_large_nonce_case())
     return cases
 
 
@@ -588,8 +886,15 @@ def _load_public(task_dir):
 
 
 def _run_candidate(workspace, cases):
-    payload = [{"id": c["id"], "steps": c["steps"], "nonces": c["nonces"],
-                "nonces_kind": c["nonces_kind"]} for c in cases]
+    payload = []
+    for c in cases:
+        item = {"id": c["id"], "steps": c["steps"], "nonces": c.get("nonces", {}),
+                "nonces_kind": c["nonces_kind"]}
+        if "nonces_bulk" in c:
+            item["nonces_bulk"] = c["nonces_bulk"]
+        if "nonces_summary" in c:
+            item["nonces_summary"] = c["nonces_summary"]
+        payload.append(item)
     try:
         with tempfile.TemporaryDirectory(prefix="code004-check-") as tmp:
             temp = Path(tmp)
@@ -642,7 +947,15 @@ def _row_matches(case, row):
         return False, f"调用次数不符: 期望 {len(case['expected'])} 实际 {results!r}"[:160]
     if results != case["expected"]:
         return False, f"期望 {case['expected']} 实际 {results}"
-    if case.get("check_nonces"):
+    if case.get("expected_summary") is not None:
+        if row.get("nonces_summary") != case["expected_summary"]:
+            return False, (
+                "nonces 汇总状态不符: 期望 "
+                + json.dumps(case["expected_summary"], ensure_ascii=False)[:180]
+                + " 实际 "
+                + json.dumps(row.get("nonces_summary"), ensure_ascii=False)[:180]
+            )
+    elif case.get("check_nonces"):
         if row.get("final_nonces") != case["expected_nonces"]:
             return False, f"nonces 最终状态不符: 期望 {case['expected_nonces']} 实际 {row.get('final_nonces')}"
     return True, ""

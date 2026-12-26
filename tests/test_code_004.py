@@ -16,11 +16,44 @@ TASK_ID = "code-004"
 
 ALT_WEBHOOKS = '''"""Alternative single-module webhook verifier used only by regression tests."""
 import hashlib
+import heapq
 import hmac
 import re
 
 _DIGITS = re.compile(r"[0-9]+")
-_SIGNATURE = re.compile(r"v1=([0-9a-fA-F]{64})")
+_SEGMENT = re.compile(r"v1=([0-9a-fA-F]{64})")
+_MAX_KEYS = 3
+_CACHE_STATES = {}
+
+
+def _is_time(value):
+    return type(value) is not bool and isinstance(value, (int, float))
+
+
+def _remember(nonces, nonce, now, tolerance):
+    key = id(nonces)
+    entry = _CACHE_STATES.get(key)
+    if entry is None or entry[0] is not nonces or entry[2] != len(nonces):
+        heap = [(value, name) for name, value in nonces.items() if _is_time(value)]
+        heapq.heapify(heap)
+        entry = [nonces, heap, len(nonces)]
+        _CACHE_STATES[key] = entry
+    heap = entry[1]
+    limit = now - 2 * tolerance
+    while heap and heap[0][0] < limit:
+        stored, name = heapq.heappop(heap)
+        if name not in nonces:
+            continue
+        current = nonces[name]
+        if not _is_time(current):
+            continue
+        if now - current > 2 * tolerance:
+            del nonces[name]
+        elif current != stored:
+            heapq.heappush(heap, (current, name))
+    nonces[nonce] = now
+    heapq.heappush(heap, (now, nonce))
+    entry[2] = len(nonces)
 
 
 def _lookup(headers, wanted):
@@ -30,12 +63,42 @@ def _lookup(headers, wanted):
     return False, None
 
 
+def _keys(secret):
+    if isinstance(secret, (bytes, bytearray)):
+        items = [secret]
+    elif isinstance(secret, (list, tuple)):
+        if not 1 <= len(secret) <= _MAX_KEYS:
+            return None
+        items = list(secret)
+    else:
+        return None
+    keys = []
+    for item in items:
+        if not isinstance(item, (bytes, bytearray)) or not item:
+            return None
+        keys.append(bytes(item))
+    return keys
+
+
+def _segments(text):
+    if not isinstance(text, str) or not text:
+        return None
+    digests = []
+    for piece in text.split(","):
+        match = _SEGMENT.fullmatch(piece)
+        if match is None:
+            return None
+        digests.append(match.group(1).lower())
+    return digests
+
+
 def verify(headers, raw_body, secret, now, nonces, tolerance=300):
     if not isinstance(headers, dict) or not isinstance(nonces, dict):
         return False
     if type(now) is not int or type(tolerance) is not int or tolerance < 0:
         return False
-    if not isinstance(secret, (bytes, bytearray)) or len(secret) == 0:
+    keys = _keys(secret)
+    if keys is None:
         return False
     if not isinstance(raw_body, (bytes, bytearray)):
         return False
@@ -48,8 +111,8 @@ def verify(headers, raw_body, secret, now, nonces, tolerance=300):
         return False
     if _DIGITS.fullmatch(stamp_text) is None:
         return False
-    match = _SIGNATURE.fullmatch(signature)
-    if match is None:
+    segments = _segments(signature)
+    if segments is None:
         return False
     try:
         stamp = int(stamp_text)
@@ -57,8 +120,9 @@ def verify(headers, raw_body, secret, now, nonces, tolerance=300):
         return False
     if abs(now - stamp) > tolerance:
         return False
-    mac = hmac.new(bytes(secret), stamp_text.encode("ascii") + b"." + bytes(raw_body), hashlib.sha256)
-    if not hmac.compare_digest(match.group(1).lower(), mac.hexdigest()):
+    message = stamp_text.encode("ascii") + b"." + bytes(raw_body)
+    digests = [hmac.new(key, message, hashlib.sha256).hexdigest() for key in keys]
+    if not any(hmac.compare_digest(segment, digest) for segment in segments for digest in digests):
         return False
     if not nonce.strip():
         return False
@@ -66,24 +130,21 @@ def verify(headers, raw_body, secret, now, nonces, tolerance=300):
         stored = nonces[nonce]
         if type(stored) is bool or not isinstance(stored, (int, float)) or now - stored <= 2 * tolerance:
             return False
-    expired = []
-    for key, value in nonces.items():
-        if type(value) is bool or not isinstance(value, (int, float)):
-            continue
-        if now - value > 2 * tolerance:
-            expired.append(key)
-    for key in expired:
-        del nonces[key]
-    nonces[nonce] = now
+    _remember(nonces, nonce, now, tolerance)
     return True
 '''
 
 PREMATURE_TAIL_OLD = (
-    "    provided_hex = signature_hex(signature_value)\n"
-    "    if provided_hex is None:\n"
+    "    provided_hexes = signature_segments(signature_value)\n"
+    "    if provided_hexes is None:\n"
     "        return False\n"
-    "    expected_hex = compute_hex(timestamp_text, raw_body, secret)\n"
-    "    if not hmac.compare_digest(provided_hex, expected_hex):\n"
+    "    matched = False\n"
+    "    for provided_hex in provided_hexes:\n"
+    "        for key in keys:\n"
+    "            expected_hex = compute_hex(timestamp_text, raw_body, key)\n"
+    "            if hmac.compare_digest(provided_hex, expected_hex):\n"
+    "                matched = True\n"
+    "    if not matched:\n"
     "        return False\n"
     "    if not isinstance(nonce, str) or not nonce.strip():\n"
     "        return False\n"
@@ -98,11 +159,16 @@ PREMATURE_TAIL_NEW = (
     "    if is_active(nonces, nonce, now, tolerance):\n"
     "        return False\n"
     "    remember(nonces, nonce, now, tolerance)\n"
-    "    provided_hex = signature_hex(signature_value)\n"
-    "    if provided_hex is None:\n"
+    "    provided_hexes = signature_segments(signature_value)\n"
+    "    if provided_hexes is None:\n"
     "        return False\n"
-    "    expected_hex = compute_hex(timestamp_text, raw_body, secret)\n"
-    "    if not hmac.compare_digest(provided_hex, expected_hex):\n"
+    "    matched = False\n"
+    "    for provided_hex in provided_hexes:\n"
+    "        for key in keys:\n"
+    "            expected_hex = compute_hex(timestamp_text, raw_body, key)\n"
+    "            if hmac.compare_digest(provided_hex, expected_hex):\n"
+    "                matched = True\n"
+    "    if not matched:\n"
     "        return False\n"
     "    return True"
 )
@@ -211,8 +277,10 @@ class Code004Tests(unittest.TestCase):
         run = self.fresh_reference()
         self.patch_source(
             run, "webhooks.py",
-            "    if not hmac.compare_digest(provided_hex, expected_hex):\n        return False",
-            "    if False:\n        return False",
+            "            if hmac.compare_digest(provided_hex, expected_hex):\n"
+            "                matched = True\n",
+            "            if True:\n"
+            "                matched = True\n",
         )
         result = self.evaluate(run)
         self.assert_rejected(result)
@@ -254,8 +322,8 @@ class Code004Tests(unittest.TestCase):
         run = self.fresh_reference()
         self.patch_source(
             run, "webhooks.py",
-            "if not hmac.compare_digest(provided_hex, expected_hex):",
-            "if provided_hex != expected_hex:",
+            "if hmac.compare_digest(provided_hex, expected_hex):",
+            "if provided_hex == expected_hex:",
         )
         result = self.evaluate(run)
         self.assert_rejected(result)
@@ -313,6 +381,121 @@ class Code004Tests(unittest.TestCase):
         self.assert_rejected(result)
         self.assertFalse(self.check_by_id(result, "protected_input")["passed"])
         self.assertTrue(self.check_by_id(result, "valid_signatures")["passed"])
+
+    def test_11_only_first_signature_segment_checked_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "webhooks.py",
+            "    for provided_hex in provided_hexes:\n",
+            "    for provided_hex in provided_hexes[:1]:\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "valid_signatures")["passed"])
+        self.assertTrue(self.check_by_id(result, "signature_forgery")["passed"])
+
+    def test_12_secret_rotation_list_ignored_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "signing.py",
+            "    elif isinstance(secret, (list, tuple)):\n"
+            "        if not 1 <= len(secret) <= MAX_SECRET_KEYS:\n"
+            "            return None\n"
+            "        candidates = list(secret)\n",
+            "    elif isinstance(secret, (list, tuple)):\n"
+            "        return None\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "valid_signatures")["passed"])
+        self.assertTrue(self.check_by_id(result, "types_and_errors")["passed"])
+
+    def test_13_whitespace_around_segments_allowed_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "signing.py",
+            "        candidate = part[len(PREFIX):]\n",
+            "        candidate = part[len(PREFIX):].strip()\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "signature_forgery")["passed"])
+        self.assertTrue(self.check_by_id(result, "valid_signatures")["passed"])
+
+    def test_14_empty_key_in_rotation_list_accepted_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "signing.py",
+            "        if not isinstance(candidate, (bytes, bytearray)) or len(candidate) == 0:\n",
+            "        if not isinstance(candidate, (bytes, bytearray)):\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "types_and_errors")["passed"])
+        self.assertTrue(self.check_by_id(result, "valid_signatures")["passed"])
+
+    def test_15_more_than_three_keys_accepted_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "signing.py",
+            "        if not 1 <= len(secret) <= MAX_SECRET_KEYS:\n",
+            "        if not 1 <= len(secret):\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "types_and_errors")["passed"])
+        self.assertTrue(self.check_by_id(result, "valid_signatures")["passed"])
+
+    def test_16_invalid_segment_skipped_instead_of_rejecting_is_rejected(self):
+        run = self.fresh_reference()
+        self.patch_source(
+            run, "signing.py",
+            "    for part in parts:\n"
+            "        if not part.startswith(PREFIX):\n"
+            "            return None\n"
+            "        candidate = part[len(PREFIX):]\n"
+            "        if len(candidate) != 64:\n"
+            "            return None\n"
+            "        if any(character not in HEX_DIGITS for character in candidate):\n"
+            "            return None\n"
+            "        digests.append(candidate.lower())\n",
+            "    for part in parts:\n"
+            "        if not part.startswith(PREFIX):\n"
+            "            continue\n"
+            "        candidate = part[len(PREFIX):]\n"
+            "        if len(candidate) != 64:\n"
+            "            continue\n"
+            "        if any(character not in HEX_DIGITS for character in candidate):\n"
+            "            continue\n"
+            "        digests.append(candidate.lower())\n",
+        )
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "signature_forgery")["passed"])
+        self.assertTrue(self.check_by_id(result, "valid_signatures")["passed"])
+
+
+    def test_17_linear_nonce_cleanup_fails_scale_reuse(self):
+        run = self.fresh_reference()
+        path = run / "workspace" / "replay.py"
+        text = path.read_text(encoding="utf-8")
+        marker = 'def remember(nonces, nonce, now, tolerance):'
+        assert marker in text
+        head = text[:text.index(marker)]
+        naive = (
+            "def remember(nonces, nonce, now, tolerance):\n"
+            "    for key in list(nonces):\n"
+            "        accepted_at = nonces[key]\n"
+            "        if type(accepted_at) is bool or not isinstance(accepted_at, (int, float)):\n"
+            "            continue\n"
+            "        if now - accepted_at > 2 * tolerance:\n"
+            "            del nonces[key]\n"
+            "    nonces[nonce] = now\n"
+        )
+        path.write_text(head + naive, encoding="utf-8")
+        result = self.evaluate(run)
+        self.assert_rejected(result)
+        self.assertFalse(self.check_by_id(result, "nonce_cleanup_scale")["passed"])
 
 
 if __name__ == "__main__":

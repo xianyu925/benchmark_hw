@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 DEFAULT_DISCOUNT = Decimal("0.10")
 DEFAULT_SHIPPING_FEE = Decimal("8.00")
 DEFAULT_FREE_SHIPPING_THRESHOLD = Decimal("100.00")
+DEFAULT_COUPON = Decimal("0.00")
 
 
 def as_config(config):
@@ -55,12 +56,18 @@ def free_shipping_threshold_for(config):
     values = as_config(config)
     raw = values.get("free_shipping_threshold")
     return DEFAULT_FREE_SHIPPING_THRESHOLD if raw is None else as_decimal(raw, "free_shipping_threshold")
+
+
+def coupon_for(config):
+    values = as_config(config)
+    raw = values.get("coupon")
+    return DEFAULT_COUPON if raw is None else as_decimal(raw, "coupon")
 '''
 
-PRICING = '''"""Discounted merchandise totals."""
+PRICING = '''"""Discounted merchandise totals after an optional coupon."""
 from decimal import Decimal, ROUND_HALF_UP
 
-from settings import as_decimal, as_quantity, discount_for
+from settings import as_decimal, as_quantity, coupon_for, discount_for
 
 CENT = Decimal("0.01")
 
@@ -69,7 +76,9 @@ def quote(amount, quantity, config):
     value = as_decimal(amount, "amount")
     count = as_quantity(quantity)
     discount = discount_for(config)
-    merchandise = value * count * (Decimal(1) - discount)
+    coupon = coupon_for(config)
+    discounted = value * count * (Decimal(1) - discount)
+    merchandise = max(Decimal(0), discounted - coupon)
     return str(merchandise.quantize(CENT, rounding=ROUND_HALF_UP))
 '''
 

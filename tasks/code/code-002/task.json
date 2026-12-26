@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-002",
   "category": "code",
-  "title": "共享设备半开区间容量与幂等预占",
+  "title": "共享设备半开区间峰值并发容量与幂等预占",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -10,6 +10,7 @@
   "capabilities": [
     "constraint_following",
     "cross_file_reasoning",
+    "interval_sweep_reasoning",
     "state_invariant_reasoning",
     "execution_verification"
   ]

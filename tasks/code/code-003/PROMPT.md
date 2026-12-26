@@ -20,7 +20,7 @@
 
 ## 输入结构
 
-`policy` 是一个 dict；`rules` 字段可选，缺省视为空列表：
+`policy` 是一个 dict；`rules` 字段可选，缺省视为空列表；`group_parents` 字段可选，缺省视为空 dict：
 
 ```json
 {
@@ -33,13 +33,18 @@
       "conditions": [{"op": "...", "key": "...", "value": "..."}],
       "enabled": true
     }
-  ]
+  ],
+  "group_parents": {
+    "editors": ["staff", "all"],
+    "staff": ["all"]
+  }
 }
 ```
 
 - `effect`、`principals`、`actions`、`resources` 必填；三个列表都是字符串列表。
 - `conditions` 可选，缺省视为空列表。
 - `enabled` 可选，布尔值，缺省视为 `true`。
+- `group_parents` 可选（缺省或 `None` 视为 `{}`）：dict，把组名字符串映射到父组名字符串列表。未出现在其中的组没有父组。
 
 `request` 是一个 dict：
 
@@ -74,12 +79,13 @@
    - 否则，若存在至少一条"启用且匹配"的 allow 规则，结果是 `"allow"`。
    - 否则（没有任何匹配规则）默认 `"deny"`。
 
-## 主体模式（principals）
+## 主体模式（principals）与组继承
 
 - `"*"`：匹配任意 principal。
-- 以 `"group:"` 开头的模式，其余部分为组名：仅当 `request.groups` 中**恰好包含**该组名（区分大小写的完整字符串）时匹配。组名部分不支持任何通配符或前缀匹配；`"group:*"` 只匹配名字字面为 `"*"` 的组。以 `"group:"` 开头的模式永远按组处理，即使 `request.principal` 恰好等于该字面字符串也不匹配。
+- 以 `"group:"` 开头的模式，其余部分为组名：先按下述规则由 `request.groups` 与 `policy.group_parents` 计算**有效组集合** `effective_groups`，仅当该组名**恰好属于** `effective_groups`（区分大小写的完整字符串）时匹配。组名部分不支持任何通配符或前缀匹配；`"group:*"` 只匹配名字字面为 `"*"` 的组（即 `"*"` 在有效组集合中时）。以 `"group:"` 开头的模式永远按组处理，即使 `request.principal` 恰好等于该字面字符串也不匹配。
+- **有效组集合（传递闭包）**：从 `request.groups`（缺省为空列表）中的每个组名出发，沿 `group_parents` 的边 `组 -> 父组列表` 不断扩展，收集所有可达的组名；请求自带的组名本身包含在内，可达的所有祖先组都包含在内。`group_parents` 中不存在的组没有父组；父组列表里出现但本身不是键的组名仍然加入有效组集合。环路与自父组（例如 `a -> b -> a` 或 `a -> a`）必须能正常终止，不能死循环或抛异常。`group_parents` 只影响 `"group:"` 模式，不会让其它普通主体模式或动作/资源模式匹配到这些组名。
 - 其它模式：与 `request.principal` 做区分大小写的完全相等比较，不支持任何通配符（例如 `"a*e"` 只匹配字面值 `"a*e"`，不匹配 `"alice"`）。
-- 主体匹配不会用 `request.groups` 做精确主体比较：模式 `"admins"` 不会因为 `groups` 含 `"admins"` 而匹配。
+- 主体匹配不会用 `request.groups`（或有效组集合）做精确主体比较：模式 `"admins"` 不会因为 `groups` 含 `"admins"` 或它是某组的父组而匹配。
 
 ## 动作 / 资源模式（actions、resources）
 
@@ -97,7 +103,8 @@
 - `eq`：`strict_equal(context[key], value)`。
 - `ne`：`key` 存在且不 `strict_equal(context[key], value)`。缺键时为假。
 - `in`：`value` 必须是 list，且其中存在一项与 `context[key]` 满足 `strict_equal`；`value` 不是 list 时不匹配（不得把字符串当容器做子串匹配）。
-- `gte` / `lte`：`context[key]` 与 `value` 都必须是数字（int 或 float，且不能是 bool），按数值比较（相等算满足）；否则不匹配，不得抛异常。
+- `not_in`：`key` 必须存在且 `value` 必须是 list；当且仅当该 list 中**没有任何一项**与 `context[key]` 满足 `strict_equal` 时为真。`value` 不是 list 时条件不满足（不得把字符串当容器做子串匹配）；空 list 且 key 存在时为真；`key` 不存在时为假（不得把缺键当作 `None`，也不得因 `None` 不在列表中而判真）。
+- `gte` / `lte` / `gt` / `lt`：`context[key]` 与 `value` 都必须是数字（int 或 float，且不能是 bool），按数值比较；`gte`/`lte` 包含相等，`gt`/`lt` 为严格大于/小于（相等时不满足）。任一值不是数字（包括 bool、字符串、`None`、缺键）时条件不满足，不得抛异常。
 - `exists`：检查 `key` 是否在 context 中。`value` 省略时等价于 `true`；`value` 为 `true` 要求存在，`false` 要求不存在。`value` 存在但不是布尔时该条件不满足。
 - 未知运算符：条件不满足（不得抛异常）。
 - `strict_equal(a, b)`：JSON 类型必须一致（null / bool / number / string / array / object；int 与 float 都算 number，按数值比较；bool 不是 number，绝不与 0/1 相等）；字符串不做数字转换；array 逐项递归 `strict_equal` 且长度相同；object 键集合相同且每个键的值递归 `strict_equal`。例如 `1` 与 `1.0` 相等，`1` 与 `true` 不相等，`"1"` 与 `1` 不相等，`[1]` 与 `[true]` 不相等，`{"a": 1}` 与 `{"a": true}` 不相等。
@@ -125,3 +132,23 @@ decide(policy, request) == "allow"
 ```
 
 若 `request["groups"]` 再加入 `"contractors"`，结果变为 `"deny"`（deny 覆盖 allow，与规则顺序无关）。
+
+组继承与新增条件运算示例：
+
+```python
+policy = {
+    "group_parents": {"editors": ["staff"], "staff": ["all"]},
+    "rules": [
+        {"effect": "allow", "principals": ["group:all"], "actions": ["docs:read*"],
+         "resources": ["docs/*"],
+         "conditions": [{"op": "lt", "key": "level", "value": 5},
+                        {"op": "gt", "key": "level", "value": 1},
+                        {"op": "not_in", "key": "env", "value": ["dev", "test"]}]},
+    ],
+}
+request = {"principal": "alice", "groups": ["editors"], "action": "docs:read",
+           "resource": "docs/plan", "context": {"level": 3, "env": "prod"}}
+decide(policy, request) == "allow"  # editors -> staff -> all 传递闭包命中 group:all
+```
+
+同一请求若 `context["env"]` 为 `"dev"` 或 `context["level"]` 为 `5`（不满足严格 `lt`），结果变为 `"deny"`。

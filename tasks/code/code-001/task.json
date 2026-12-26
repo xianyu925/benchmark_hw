@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-001",
   "category": "code",
-  "title": "订单结算链的零值、默认值与边界",
+  "title": "订单结算链的零值、默认值、优惠券与边界",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",

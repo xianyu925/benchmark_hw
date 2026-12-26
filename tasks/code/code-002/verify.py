@@ -78,13 +78,39 @@ CASES = [
            _rec("r8", "centrifuge", 0, 30, 5)],
           _req("r1", "microscope", 0, 30, 1), {"microscope": 1}, "created",
           "取消记录与其他资源的 confirmed 记录都不应计入本次占用"),
-    _case("g_multi_overlap_sum_within", "goal",
+    _case("g_peak_over_adjacent_slices", "goal",
           [_rec("r1", "microscope", 0, 20, 1),
            _rec("r2", "microscope", 10, 30, 2),
            _rec("r3", "microscope", 30, 50, 1),
            _rec("r4", "microscope", 60, 70, 4)],
           _req("r5", "microscope", 25, 35, 1), {"microscope": 4}, "created",
-          "请求 [25,35) 只累计 r2(2)+r3(1)=3，加新请求 1 等于容量 4，应成功"),
+          "请求 [25,35) 裁剪 r2 为 [25,30) 数量2、r3 为 [30,35) 数量1，首尾相接不同时叠加，峰值 2 + 1 = 3 <= 4，应成功"),
+    _case("g_peak_disjoint_segments_within_span", "goal",
+          [_rec("r1", "microscope", 0, 10, 2),
+           _rec("r2", "microscope", 20, 30, 2)],
+          _req("r3", "microscope", 0, 30, 1), {"microscope": 3}, "created",
+          "已有 [0,10) 与 [20,30) 各占 2 但不同时叠加，请求 [0,30) 数量 1 峰值为 2+1=3，应成功"),
+    _case("g_peak_adjacent_humps", "goal",
+          [_rec("r1", "microscope", 0, 5, 3),
+           _rec("r2", "microscope", 5, 10, 1)],
+          _req("r3", "microscope", 0, 10, 1), {"microscope": 4}, "created",
+          "相邻已有记录 [0,5) 数量3 与 [5,10) 数量1 峰值仅为 3，加新请求 1 等于容量 4，应成功"),
+    _case("g_peak_narrow_request_between_humps", "goal",
+          [_rec("r1", "microscope", 0, 10, 2),
+           _rec("r2", "microscope", 20, 30, 2)],
+          _req("r3", "microscope", 5, 25, 1), {"microscope": 3}, "created",
+          "请求 [5,25) 只与两条记录分别重叠在 [5,10) 和 [20,25)，峰值 2+1=3，应成功"),
+    _case("g_peak_request_plus_peak_exact", "goal",
+          [_rec("r1", "microscope", 0, 10, 1),
+           _rec("r2", "microscope", 5, 15, 2),
+           _rec("r3", "microscope", 10, 20, 1)],
+          _req("r4", "microscope", 0, 20, 2), {"microscope": 5}, "created",
+          "已有记录峰值在 [5,10) 与 [10,15) 均为 3，加新请求 2 恰好等于容量 5，应成功"),
+    _case("g_peak_other_resource_hump_ignored", "goal",
+          [_rec("r1", "microscope", 0, 10, 1),
+           _rec("r2", "centrifuge", 5, 15, 3)],
+          _req("r3", "microscope", 0, 15, 1), {"microscope": 2, "centrifuge": 3}, "created",
+          "另一资源在 [5,15) 的占用不参与显微镜峰值，显微镜峰值 1+1=2，应成功"),
     _case("g_request_status_forced_confirmed", "goal", [],
           _req("r1", "microscope", 0, 30, 2, status="cancelled"),
           {"microscope": 2}, "created",
@@ -143,8 +169,28 @@ CASES = [
           [_rec("r1", "microscope", 0, 60, 2),
            _rec("r2", "microscope", 20, 40, 2),
            _rec("r3", "microscope", 40, 60, 1)],
-          _req("r4", "microscope", 30, 50, 1), {"microscope": 5}, "error",
-          "请求 [30,50) 同时重叠三条 confirmed 记录 2+2+1，加 1 超过容量 5"),
+          _req("r4", "microscope", 30, 50, 1), {"microscope": 4}, "error",
+          "请求 [30,50) 在 [30,40) 叠加 r1(2)+r2(2)=4，峰值 4 加新请求 1 超过容量 4"),
+    _case("c_peak_hump_over_capacity_with_request", "constraint",
+          [_rec("r1", "microscope", 0, 10, 3),
+           _rec("r2", "microscope", 5, 15, 2)],
+          _req("r3", "microscope", 0, 15, 2), {"microscope": 4}, "error",
+          "已有记录在 [5,10) 叠加为 5，加新请求 2 超过容量 4，应拒绝"),
+    _case("c_peak_disjoint_segments_still_over", "constraint",
+          [_rec("r1", "microscope", 0, 10, 2),
+           _rec("r2", "microscope", 20, 30, 2)],
+          _req("r3", "microscope", 0, 30, 2), {"microscope": 3}, "error",
+          "不同时叠加但峰值 2 加新请求 2 为 4，超过容量 3，应拒绝"),
+    _case("c_peak_request_quantity_alone_at_hump", "constraint",
+          [_rec("r1", "microscope", 0, 10, 2),
+           _rec("r2", "microscope", 20, 30, 2)],
+          _req("r3", "microscope", 0, 30, 1), {"microscope": 2}, "error",
+          "峰值 2 加新请求 1 超过容量 2，即使两条已有记录不同时叠加也应拒绝"),
+    _case("c_peak_narrow_request_at_hump", "constraint",
+          [_rec("r1", "microscope", 0, 10, 2),
+           _rec("r2", "microscope", 10, 20, 2)],
+          _req("r3", "microscope", 8, 12, 1), {"microscope": 2}, "error",
+          "请求 [8,12) 与 r1 重叠在 [8,10)、与 r2 重叠在 [10,12)，裁剪后不同时叠加；但任一裁剪段峰值 2 加 1 超过容量 2，应拒绝"),
     _case("c_cancelled_does_not_hide_confirmed_overflow", "constraint",
           [_rec("r1", "microscope", 0, 30, 3),
            _rec("r2", "microscope", 0, 30, 9, "cancelled")],
@@ -386,7 +432,7 @@ def _oracle(existing, request, capacities):
             return "error", None, None
     if start >= end:
         return "error", None, None
-    occupied = 0
+    events = []
     for record in existing:
         if not isinstance(record, dict):
             continue
@@ -394,8 +440,21 @@ def _oracle(existing, request, capacities):
             continue
         other_start, other_end = record.get("start"), record.get("end")
         if start < other_end and other_start < end:
-            occupied += record.get("quantity", 0)
-    if occupied + quantity > capacity:
+            clipped_start = max(start, other_start)
+            clipped_end = min(end, other_end)
+            if clipped_start < clipped_end:
+                # End events (-quantity) sort before start events (+quantity) at
+                # the same timestamp, matching half-open intervals.
+                events.append((clipped_start, record.get("quantity", 0)))
+                events.append((clipped_end, -record.get("quantity", 0)))
+    events.sort()
+    current = 0
+    peak = 0
+    for _, delta in events:
+        current += delta
+        if current > peak:
+            peak = current
+    if peak + quantity > capacity:
         return "error", None, None
     record = {
         "request_id": request_id, "resource": resource, "start": start, "end": end,

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-004",
   "category": "code",
-  "title": "修复 Webhook 签名校验与防重放",
+  "title": "Webhook 签名校验、防重放与可扩展 nonce 缓存修复",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -11,6 +11,7 @@
     "constraint_following",
     "cross_file_reasoning",
     "security_boundary_reasoning",
-    "execution_verification"
+    "execution_verification",
+    "large_cache_scalability"
   ]
 }
