@@ -1,8 +1,8 @@
-"""Reference repair for code-006: replay holds that can be captured, released or expire."""
+"""Reference repair for code-006: replay holds that can be captured, released, extended or expire."""
 import sys
 from pathlib import Path
 
-MODELS = r'''SUPPORTED_TYPES = ("credit", "debit", "hold", "capture", "release", "reversal")
+MODELS = r'''SUPPORTED_TYPES = ("credit", "debit", "hold", "capture", "release", "reversal", "extend")
 
 
 def nonempty_string(value):
@@ -17,7 +17,9 @@ def positive_integer(value):
     return type(value) is int and value > 0
 '''
 
-LEDGER = r'''from models import SUPPORTED_TYPES, nonempty_string, nonnegative_integer, positive_integer
+LEDGER = r'''import heapq
+
+from models import SUPPORTED_TYPES, nonempty_string, nonnegative_integer, positive_integer
 
 
 class LedgerError(Exception):
@@ -44,14 +46,17 @@ def _validate_event(event):
     if kind in ("credit", "debit", "hold", "capture"):
         if "amount" not in event or not positive_integer(event["amount"]):
             raise LedgerError(kind + " amount must be a positive integer")
-    if kind in ("reversal", "capture", "release"):
+    if kind in ("reversal", "capture", "release", "extend"):
         field = "reverses" if kind == "reversal" else "target"
         if field not in event or not nonempty_string(event[field]):
             raise LedgerError(kind + " must name a nonempty " + field)
-    if kind == "hold" and "expires_at" in event:
-        deadline = event["expires_at"]
-        if not nonnegative_integer(deadline) or deadline <= event["at"]:
-            raise LedgerError("hold expires_at must be an integer greater than its at")
+    if kind in ("hold", "extend"):
+        if kind == "hold" and "expires_at" not in event:
+            pass
+        else:
+            deadline = event.get("expires_at")
+            if not nonnegative_integer(deadline) or deadline <= event["at"]:
+                raise LedgerError(kind + " expires_at must be an integer greater than its at")
 
 
 def _referenced_hold(event, by_id, holds, kind):
@@ -92,20 +97,27 @@ def rebuild(events):
             raise LedgerError("at must be non-decreasing in seq order")
         by_id = {item["event_id"]: item for item in ordered}
         holds = {}
+        deadline_heap = []
         reversed_ids = set()
         available = 0
         held = 0
         for event in ordered:
             # Expiry is not an event. Before this event acts, settle every hold whose
-            # deadline has been reached at the event's logical time.
-            for frozen in holds.values():
-                deadline = frozen["expires_at"]
-                if (deadline is not None and deadline <= event["at"]
-                        and not frozen["released"] and not frozen["expired"]):
-                    available += frozen["remaining"]
-                    held -= frozen["remaining"]
-                    frozen["remaining"] = 0
-                    frozen["expired"] = True
+            # deadline has been reached at the event's logical time.  The heap keeps
+            # this scalable on ledgers with tens of thousands of holds; stale entries
+            # from released holds or earlier deadlines are skipped lazily.
+            while deadline_heap and deadline_heap[0][0] <= event["at"]:
+                deadline, _, hold_id = heapq.heappop(deadline_heap)
+                if hold_id not in holds:
+                    continue
+                frozen = holds[hold_id]
+                if (frozen["expires_at"] != deadline or frozen["released"]
+                        or frozen["expired"]):
+                    continue
+                available += frozen["remaining"]
+                held -= frozen["remaining"]
+                frozen["remaining"] = 0
+                frozen["expired"] = True
             kind = event["type"]
             if kind == "credit":
                 available += event["amount"]
@@ -124,6 +136,26 @@ def rebuild(events):
                     "expired": False,
                     "expires_at": event.get("expires_at"),
                 }
+                if "expires_at" in event:
+                    heapq.heappush(
+                        deadline_heap,
+                        (event["expires_at"], event["seq"], event["event_id"]),
+                    )
+            elif kind == "extend":
+                frozen = _referenced_hold(event, by_id, holds, "extend")
+                if frozen["released"]:
+                    raise LedgerError("cannot extend a released hold")
+                if frozen["expired"]:
+                    raise LedgerError("cannot extend an expired hold")
+                if frozen["expires_at"] is None:
+                    raise LedgerError("cannot extend a hold that never expires")
+                if event["expires_at"] <= frozen["expires_at"]:
+                    raise LedgerError("extend must move expires_at strictly later")
+                frozen["expires_at"] = event["expires_at"]
+                heapq.heappush(
+                    deadline_heap,
+                    (event["expires_at"], event["seq"], event["target"]),
+                )
             elif kind == "capture":
                 frozen = _referenced_hold(event, by_id, holds, "capture")
                 if frozen["released"]:

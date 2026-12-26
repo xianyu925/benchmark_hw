@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "code-006",
   "category": "code",
-  "title": "事件账本：逻辑时间、冻结自动到期、分次扣款、释放与冲正的状态机重放",
+  "title": "事件账本：逻辑时间、冻结延期与自动到期、分次扣款、释放与冲正的状态机重放",
   "owner": "A",
   "status": "ready",
   "tool_profile": "filesystem_terminal",
@@ -16,6 +16,8 @@
     "multi_step_transactions",
     "referential_integrity",
     "logical_time",
-    "automatic_expiry"
+    "automatic_expiry",
+    "deadline_extension",
+    "scalable_replay"
   ]
 }

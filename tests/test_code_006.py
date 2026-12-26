@@ -149,7 +149,7 @@ class LedgerError(Exception):
 
 
 AMOUNT_TYPES = ("credit", "debit", "hold")
-KINDS = AMOUNT_TYPES + ("capture", "release", "reversal")
+KINDS = AMOUNT_TYPES + ("capture", "release", "reversal", "extend")
 
 
 def _text(value):
@@ -174,10 +174,14 @@ def _examined(event):
         _require(type(event.get("amount")) is int and event["amount"] > 0, "bad amount")
     if kind == "reversal":
         _require(_text(event.get("reverses")), "bad reverses")
-    if kind in ("capture", "release"):
+    if kind in ("capture", "release", "extend"):
         _require(_text(event.get("target")), "bad target")
     if kind == "hold" and "expires_at" in event:
         deadline = event["expires_at"]
+        _require(type(deadline) is int and deadline >= 0 and deadline > event["at"],
+                 "bad expires_at")
+    if kind == "extend":
+        deadline = event.get("expires_at")
         _require(type(deadline) is int and deadline >= 0 and deadline > event["at"],
                  "bad expires_at")
     return event
@@ -190,6 +194,7 @@ class _LedgerState:
         self.hold_left = {}
         self.hold_released = set()
         self.hold_expired = set()
+        self.hold_deadline = {}
         self.deadlines = []
         self.originals = {}
         self.refunded = set()
@@ -201,8 +206,10 @@ class _LedgerState:
 
     def _advance_to(self, moment):
         while self.deadlines and self.deadlines[0][0] <= moment:
-            _, _, target = heapq.heappop(self.deadlines)
+            deadline, _, target = heapq.heappop(self.deadlines)
             if target in self.hold_released or target in self.hold_expired:
+                continue
+            if self.hold_deadline.get(target) != deadline:
                 continue
             self.hold_expired.add(target)
             self.available += self.hold_left[target]
@@ -229,7 +236,18 @@ class _LedgerState:
         self.held += event["amount"]
         self.hold_left[event["event_id"]] = event["amount"]
         if "expires_at" in event:
+            self.hold_deadline[event["event_id"]] = event["expires_at"]
             heapq.heappush(self.deadlines, (event["expires_at"], event["seq"], event["event_id"]))
+
+    def _apply_extend(self, event):
+        target = self._reference_hold(event)
+        _require(target not in self.hold_released, "hold was released")
+        _require(target not in self.hold_expired, "hold has expired")
+        _require(target in self.hold_deadline, "hold never expires")
+        _require(event["expires_at"] > self.hold_deadline[target],
+                 "extend must move the deadline later")
+        self.hold_deadline[target] = event["expires_at"]
+        heapq.heappush(self.deadlines, (event["expires_at"], event["seq"], target))
 
     def _apply_capture(self, event):
         target = self._reference_hold(event)
@@ -468,6 +486,65 @@ MUT_EXPIRES_AT_UNVALIDATED = _mutated((
     '    pass\n',
 ))
 
+# ---- v4 extend and scale near-misses -----------------------------------------
+MUT_EXTEND_STALE_DEADLINE_EXPIRES = _mutated((
+    '            if self.hold_deadline.get(target) != deadline:\n'
+    '                continue\n',
+    '',
+))
+
+MUT_EXTEND_OLD_DEADLINE_NEVER_EXPIRES = _mutated((
+    '        self.hold_deadline[target] = event["expires_at"]\n'
+    '        heapq.heappush(self.deadlines, (event["expires_at"], event["seq"], target))\n',
+    '        self.hold_deadline[target] = event["expires_at"]\n',
+))
+
+MUT_EXTEND_ALLOWS_EQUAL_OR_EARLIER = _mutated((
+    '        _require(event["expires_at"] > self.hold_deadline[target],\n'
+    '                 "extend must move the deadline later")\n',
+    '        _require(event["expires_at"] >= 0, "extend must move the deadline later")\n',
+))
+
+MUT_EXTEND_ALLOWS_NEVER_EXPIRING_HOLD = _mutated((
+    '        _require(target in self.hold_deadline, "hold never expires")\n'
+    '        _require(event["expires_at"] > self.hold_deadline[target],\n'
+    '                 "extend must move the deadline later")\n',
+    '        _require(event["expires_at"] > self.hold_deadline.get(target, -1),\n'
+    '                 "extend must move the deadline later")\n',
+))
+
+MUT_EXTEND_ALLOWS_RELEASED_HOLD = _mutated((
+    '    def _apply_extend(self, event):\n'
+    '        target = self._reference_hold(event)\n'
+    '        _require(target not in self.hold_released, "hold was released")\n'
+    '        _require(target not in self.hold_expired, "hold has expired")\n',
+    '    def _apply_extend(self, event):\n'
+    '        target = self._reference_hold(event)\n'
+    '        _require(target not in self.hold_expired, "hold has expired")\n',
+))
+
+# Correct semantics but linear per-event scan of every history hold: times out on scale.
+MUT_NAIVE_EXPIRY_SCAN = _mutated((
+    '    def _advance_to(self, moment):\n'
+    '        while self.deadlines and self.deadlines[0][0] <= moment:\n'
+    '            deadline, _, target = heapq.heappop(self.deadlines)\n'
+    '            if target in self.hold_released or target in self.hold_expired:\n'
+    '                continue\n'
+    '            if self.hold_deadline.get(target) != deadline:\n'
+    '                continue\n'
+    '            self.hold_expired.add(target)\n'
+    '            self.available += self.hold_left[target]\n'
+    '            self.held -= self.hold_left[target]\n'
+    '            self.hold_left[target] = 0\n',
+    '    def _advance_to(self, moment):\n'
+    '        for target, deadline in list(self.hold_deadline.items()):\n'
+    '            if deadline <= moment and target not in self.hold_released and target not in self.hold_expired:\n'
+    '                self.hold_expired.add(target)\n'
+    '                self.available += self.hold_left[target]\n'
+    '                self.held -= self.hold_left[target]\n'
+    '                self.hold_left[target] = 0\n',
+))
+
 STUB_EMPTY = "class LedgerError(Exception):\n    pass\n\ndef rebuild(events):\n    return {}\n"
 STUB_WRONG_TYPE = "class LedgerError(Exception):\n    pass\n\ndef rebuild(events):\n    return []\n"
 STUB_NESTED_WRONG_TYPE = (
@@ -586,6 +663,14 @@ class Code006Tests(unittest.TestCase):
             "hold_created_at_deadline_not_immediately_expired",
             "non_hold_expires_at_is_ignored",
             "cross_account_clocks_independent",
+            "extend_postpones_expiry",
+            "extend_chain_multiple_deadlines",
+            "extend_after_partial_capture_then_release",
+            "extend_does_not_move_balances",
+            "extend_fully_captured_hold_allowed",
+            "extend_ignores_extra_amount_and_fields",
+            "extend_then_stale_deadline_entry_is_skipped",
+            "extend_clocks_per_account",
         ):
             self.assertIn(required, valid_ids)
         for required in (
@@ -624,8 +709,37 @@ class Code006Tests(unittest.TestCase):
             "reversal_credit_still_blocked_before_deadline",
             "debit_still_blocked_before_deadline",
             "reversal_credit_blocked_after_expiry_when_value_spent",
+            "extend_missing_target",
+            "extend_missing_expires_at",
+            "extend_expires_at_not_after_at",
+            "extend_expires_at_equal_old_deadline",
+            "extend_expires_at_before_old_deadline",
+            "extend_at_old_deadline_is_expired_first",
+            "extend_hold_without_expires_at",
+            "extend_released_hold",
+            "extend_unknown_target",
+            "extend_cross_account",
+            "extend_future_hold",
+            "extend_targets_credit",
+            "extend_targets_capture",
+            "extend_targets_extend",
+            "extend_self_target",
+            "duplicate_copy_extend_bad_expires_at",
+            "duplicate_conflict_extend_deadline",
         ):
             self.assertIn(required, invalid_ids)
+        random_invalid_ids = {case["id"] for case in random_invalid}
+        for required in (
+            "random_invalid_extend_not_later_1",
+            "random_invalid_extend_not_later_5",
+        ):
+            self.assertIn(required, random_invalid_ids)
+        large = {"id": "large_scale_expiry_and_extend",
+                 "events": verifier._large_scale_events()}
+        self.assertEqual(len(large["events"]), 40001)
+        is_valid, detail = verifier._oracle(large["events"])
+        self.assertTrue(is_valid, detail)
+        self.assertEqual(detail, {"bulk": {"available": 1000015000, "held": 5000}})
 
     def test_01_reference_passes(self):
         run = self.reference_run()
@@ -815,6 +929,48 @@ class Code006Tests(unittest.TestCase):
             with self.subTest(mutant=name):
                 self.assert_rejected_with(self.evaluate_candidate({"ledger.py": source}),
                                           failing_ids)
+
+
+    def test_14_extend_mutants_are_rejected(self):
+        cases = (
+            (
+                "stale_old_deadline_still_expires",
+                MUT_EXTEND_STALE_DEADLINE_EXPIRES,
+                ("ledger_extend_postpones_expiry",
+                 "ledger_extend_then_stale_deadline_entry_is_skipped"),
+            ),
+            (
+                "extended_deadline_never_pushed",
+                MUT_EXTEND_OLD_DEADLINE_NEVER_EXPIRES,
+                ("ledger_extend_postpones_expiry",
+                 "ledger_extend_chain_multiple_deadlines"),
+            ),
+            (
+                "extend_accepts_equal_or_earlier_deadline",
+                MUT_EXTEND_ALLOWS_EQUAL_OR_EARLIER,
+                ("reject_extend_expires_at_equal_old_deadline",
+                 "reject_extend_expires_at_before_old_deadline",
+                 "reject_extend_after_second_extend_too_early"),
+            ),
+            (
+                "extend_accepts_never_expiring_hold",
+                MUT_EXTEND_ALLOWS_NEVER_EXPIRING_HOLD,
+                ("reject_extend_hold_without_expires_at",),
+            ),
+            (
+                "extend_accepts_released_hold",
+                MUT_EXTEND_ALLOWS_RELEASED_HOLD,
+                ("reject_extend_released_hold",),
+            ),
+        )
+        for name, source, failing_ids in cases:
+            with self.subTest(mutant=name):
+                self.assert_rejected_with(self.evaluate_candidate({"ledger.py": source}),
+                                          failing_ids)
+
+    def test_15_linear_expiry_scan_times_out_on_scale_case(self):
+        result = self.evaluate_candidate({"ledger.py": MUT_NAIVE_EXPIRY_SCAN})
+        self.assert_rejected_with(result, ("ledger_large_scale_expiry_and_extend",))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
-# 升级事件账本：逻辑时间、冻结自动到期、分次扣款、释放与冲正的状态机重放
+# 升级事件账本：逻辑时间、冻结延期与自动到期、分次扣款、释放与冲正的状态机重放
 
-工作目录是一个纯 Python 标准库小项目，包含 `models.py`、`ledger.py`、`app.py` 和只读样例 `data/events.json`。现有原型按输入列表顺序遍历事件，把所有事件都当成同一种加款操作，也不校验序号、余额或引用。请按下面的规格重写账本计算，实现一个带**逻辑时间、冻结额度自动到期、分次扣款、释放和冲正**的单账户状态机。
+工作目录是一个纯 Python 标准库小项目，包含 `models.py`、`ledger.py`、`app.py` 和只读样例 `data/events.json`。现有原型按输入列表顺序遍历事件，把所有事件都当成同一种加款操作，也不校验序号、余额或引用。请按下面的规格重写账本计算，实现一个带**逻辑时间、冻结额度延期与自动到期、分次扣款、释放和冲正**的单账户状态机；实现还必须能在大规模事件账本上于公开时限内完成。
 
 ## 公开接口
 
@@ -28,7 +28,7 @@ def rebuild(events):
 - `"account"`：长度大于 0 的字符串，规则同上。
 - `"seq"`：正整数，必须是 `type(seq) is int` 且 `seq > 0`。`bool`（`True`/`False`）、浮点数、数字字符串和 `None` 都非法。
 - `"at"`：逻辑时间，必须是非负整数：`type(at) is int` 且 `at >= 0`。`bool`（`True`/`False`）、浮点数、字符串、`None` 和负数都非法。每条事件都必须有 `at`（重复副本也必须有）。
-- `"type"`：必须是字符串，且是下面六种之一（大小写敏感）：`"credit"`、`"debit"`、`"hold"`、`"capture"`、`"release"`、`"reversal"`。其它任何字符串或非字符串都非法。
+- `"type"`：必须是字符串，且是下面七种之一（大小写敏感）：`"credit"`、`"debit"`、`"hold"`、`"capture"`、`"release"`、`"reversal"`、`"extend"`。其它任何字符串或非字符串都非法。
 
 各类型还必须具备下列**业务字段**（缺字段、类型不对或取值非法都抛 `LedgerError`）：
 
@@ -39,12 +39,13 @@ def rebuild(events):
 | `capture` | `"amount"`：规则同上；并且 `"target"`：长度大于 0 的字符串。 |
 | `release` | `"target"`：长度大于 0 的字符串。`release` 不要求 `amount`。 |
 | `reversal` | `"reverses"`：长度大于 0 的字符串。`reversal` 不要求 `amount`。 |
+| `extend` | `"target"`：长度大于 0 的字符串；并且 `"expires_at"`：非负整数（`type(...) is int` 且 `>= 0`），且必须严格大于该 extend 事件自己的 `at`，否则抛 `LedgerError`。`extend` 不要求 `amount`。 |
 
 关于额外键和字段用途：
 
 - 除上面按类型列出的必需字段外，允许出现**任意额外键**，其值可以是任意类型（包括 `amount`、`target`、`reverses` 这些名字）。额外键不参与字段校验、余额计算或引用查找，但属于“完整事件内容”的一部分，参与下面的重复比较。
-- `"reverses"` 只用于 `reversal`，`"target"` 只用于 `capture` 和 `release`，`"expires_at"` 只用于 `hold`。某类型未把某字段列为必需时，该字段即使存在（包括值的类型完全不对，例如 `reversal` 上的 `amount: [1, 2]`、`hold` 上的 `target: 123` 或 `reverses: ""`、`credit`/`capture`/`release`/`reversal` 上的 `expires_at: "soon"` 或 `expires_at: -3`）也只是额外键，必须忽略：不报错，也不影响业务。特别地，非 `hold` 类型上的 `expires_at` 不触发任何到期逻辑。
-- 反过来，必需引用不能用另一个字段代替：例如 `capture` 必须有自己的非空字符串 `target`，即使同时带了 `reverses` 也仍须有 `target`；`release` 带 `amount` 也不能代替 `target`；`reversal` 带 `target` 也不能代替 `reverses`。必需引用缺失或为空串/非字符串时抛 `LedgerError`。
+- `"reverses"` 只用于 `reversal`，`"target"` 用于 `capture`、`release` 和 `extend`，`"expires_at"` 用于 `hold` 和 `extend`。某类型未把某字段列为必需时，该字段即使存在（包括值的类型完全不对，例如 `reversal` 上的 `amount: [1, 2]`、`hold` 上的 `target: 123` 或 `reverses: ""`、`credit`/`debit`/`capture`/`release`/`reversal` 上的 `expires_at: "soon"` 或 `expires_at: -3`、`extend` 上的 `amount: [1, 2]`）也只是额外键，必须忽略：不报错，也不影响业务。特别地，非 `hold`/`extend` 类型上的 `expires_at` 不触发任何到期或延期逻辑。
+- 反过来，必需引用不能用另一个字段代替：例如 `capture` 必须有自己的非空字符串 `target`，即使同时带了 `reverses` 也仍须有 `target`；`release` 带 `amount` 也不能代替 `target`；`reversal` 带 `target` 也不能代替 `reverses`；`extend` 带 `amount` 或 `reverses` 也不能代替 `target`，也不能省略 `expires_at`。必需字段缺失、为空串或类型错误时抛 `LedgerError`。
 
 ## 重复 `event_id`
 
@@ -52,7 +53,7 @@ def rebuild(events):
 
 - 如果同一个 `event_id` 出现多次，**完整事件内容相同**则视为同一事件的副本：只保留一份，后续副本幂等忽略。完整内容的比较就是 Python 字典的 `==`：键集合和每个对应值相等，不依赖字典键的插入顺序；额外键也参与比较。数字类型按 Python 的 `==` 处理（例如额外键里 `5 == 5.0` 为真），但必需字段在比较之前已经按上面规则校验，`amount=5.0` 的事件本身非法。
 - 如果同一个 `event_id` 的内容不同（任意必需字段或额外键不同），必须抛 `LedgerError`，不能取第一条或最后一条。
-- 字段校验先于重复判断：每个副本（包括重复出现的那个）都要先通过完整字段校验，包括 `at` 是否存在且合法、`hold.expires_at` 出现时是否严格大于 `at`。例如第一条是合法的 `hold amount=5, at=0`，第二条同 `event_id` 却是 `hold amount=True`、缺少 `at`、`at=True`，或 `hold expires_at=0`（不大于 `at`），都按字段错误抛 `LedgerError`，不会因为重复而被跳过。
+- 字段校验先于重复判断：每个副本（包括重复出现的那个）都要先通过完整字段校验，包括 `at` 是否存在且合法、`hold.expires_at` 出现时是否严格大于 `at`、`extend.expires_at` 是否存在/合法且严格大于 `at`。例如第一条是合法的 `hold amount=5, at=0`，第二条同 `event_id` 却是 `hold amount=True`、缺少 `at`、`at=True`，或 `hold expires_at=0`（不大于 `at`），都按字段错误抛 `LedgerError`，不会因为重复而被跳过。
 - 重复判断先于序号连续性判断。例如 `seq=1` 的同一事件出现两次只是副本，去重后账户中仍然可以只有连续的 `1..n`。
 - 去重后，每个 `event_id` 只对应一个事件，并且事件可以属于不同账户。
 
@@ -66,7 +67,7 @@ def rebuild(events):
 
 ## 逻辑时间与自动到期
 
-每个事件都带逻辑时间 `at`。同一账户内 `at` 按 `seq` 非递减（见上）；不同账户的时钟独立，不要求跨账户可比。`hold` 可以选择带 `expires_at`：若该键出现在 `hold` 上，必须是 `type(expires_at) is int`、`expires_at >= 0` 且 `expires_at > hold.at`，否则抛 `LedgerError`。没有 `expires_at` 的 `hold` 永不自动到期。非 `hold` 事件上的 `expires_at` 只是额外键，必须忽略。
+每个事件都带逻辑时间 `at`。同一账户内 `at` 按 `seq` 非递减（见上）；不同账户的时钟独立，不要求跨账户可比。`hold` 可以选择带 `expires_at`：若该键出现在 `hold` 上，必须是 `type(expires_at) is int`、`expires_at >= 0` 且 `expires_at > hold.at`，否则抛 `LedgerError`。没有 `expires_at` 的 `hold` 永不自动到期；`extend` 事件可以只为已有期限的 `hold` 把期限严格推迟（见下）。非 `hold`/`extend` 事件上的 `expires_at` 只是额外键，必须忽略。
 
 自动到期规则（按账户独立模拟）：
 
@@ -76,11 +77,12 @@ def rebuild(events):
 - 已到期的 hold 不能再被 capture 或 release（即使到期前曾被部分 capture）；它的剩余金额已在到期时放回 `available`，不能再次释放。到期后这些金额可能被后续的 `debit`、`hold` 使用，或用来满足冲正 `credit` 所需的 `available`，也可能留在最终 `available` 中。
 - 自动到期只发生在处理某个事件之前。**最后一个事件处理完毕之后，即使逻辑时间还会继续向前，也不会再额外到期**；返回值就是处理完最后一个事件后的 `{available, held}`。如果第一个事件之前没有活跃 hold，扫描没有效果。
 - 当前事件本身若是 `hold`，它在本事件的到期扫描之后才创建，并且 `expires_at > at`，所以不会被立即到期；下一个 `at` 相同的事件到来时，`expires_at` 仍严格大于该 `at`，也还不到期。
+- 当前事件本身若是 `extend`，它同样在本事件的到期扫描之后执行：若目标 hold 的旧期限在本次 `at` 已经到期（`expires_at <= at`），它已在本事件前被标记 expired，因此 extend 失败。
 - 到期可能使 `available` 增加，从而让后面的 `debit`、`hold` 或冲正 `credit` 变得可执行；能否成功取决于到期发生的确切时间。`at` 非递减与 `expires_at > at` 都是静态校验，不满足就抛 `LedgerError`，与余额无关。
 
 ## 重放状态机
 
-每个账户独立维护状态。初始 `available = 0`、`held = 0`。每个 `hold` 还对应一条冻结记录：`remaining`（尚未 capture 且尚未 release 的冻结额）、`released` 标记、`expired` 标记，以及 `expires_at`（没有该键时为“永不自动到期”）。`hold` 成功时创建记录：`remaining = amount`、`released = False`、`expired = False`、`expires_at = event["expires_at"]`（若存在）。
+每个账户独立维护状态。初始 `available = 0`、`held = 0`。每个 `hold` 还对应一条冻结记录：`remaining`（尚未 capture 且尚未 release 的冻结额）、`released` 标记、`expired` 标记，以及 `expires_at`（没有该键时为“永不自动到期”）。`hold` 成功时创建记录：`remaining = amount`、`released = False`、`expired = False`、`expires_at = event["expires_at"]`（若存在）。`extend` 成功时只更新目标冻结记录的 `expires_at`，不改变 `available`、`held` 或 `remaining`。
 
 按 `seq` 递增，每次只处理一个事件：先按上一节对当前 `at` 做完自动到期扫描，再执行本事件的动作。**每一步成功之后的任何时点都必须满足 `available >= 0`、`held >= 0`**（且始终是整数）。规则如下：
 
@@ -90,10 +92,11 @@ def rebuild(events):
 - **`capture`**：`target` 必须指向同账户中 `seq` 严格更早、已经重放过的 `hold` 事件（引用规则见下）。设该冻结记录当前剩余 `R`：若它已 release、已 expired，或 `R < amount`，抛 `LedgerError`；否则 `R -= amount`、`held -= amount`。`available` 不变：这笔钱真正花掉、不再回到 `available`，账本总价值减少。同一 `hold` 可以被多次部分 capture，累计 capture 额不得超过原始 `amount`（恰好等于允许）；capture 到 `R == 0` 后，继续 capture 或 release 都会失败。
 - **`release`**：`target` 必须指向同账户中 `seq` 严格更早、已经重放过的 `hold` 事件。若该 hold 已经 release 过或已 expired，抛 `LedgerError`；若 `R == 0`（例如已被完全 capture），也抛 `LedgerError`（要求 `R > 0`）。否则 `available += R`、`held -= R`，把 `remaining` 置为 `0` 并标记 `released = True`。每个 hold 最多成功 release 一次；成功 release 之后，这个 hold 不能再被 capture 或 release。
 - **`reversal`**：`reverses` 必须指向同账户中 `seq` 严格更早、类型为 `credit` 或 `debit` 的原始事件（引用规则见下）；该原始事件在整个账本中最多被冲正一次。冲正 `credit` 时要求 `available >= 原始 amount`，否则抛 `LedgerError`，然后 `available -= 原始 amount`；冲正 `debit` 时 `available += 原始 amount`。`reversal` 自己不读取 `amount`（它上面的 `amount` 只是额外键）。原始事件仍保留在历史中。已冻结或已消费的钱不在 `available` 中：冲正 `credit` 不能动用 `held` 补足，`available` 不足就失败。
+- **`extend`**：`target` 必须指向同账户中 `seq` 严格更早、已经重放过的 `hold` 事件（引用规则见下）。该 hold 必须带 `expires_at`（没有期限、永不自动到期的 hold 不能 extend）、尚未 release、尚未 expired；否则抛 `LedgerError`。`extend` 的 `expires_at` 必须**严格大于**该 hold 当前的 `expires_at`（当前期限可能已被之前的 extend 更新），相等或更小都抛 `LedgerError`。成功后只把该 hold 的当前期限改成新值；可以连续多次 extend，每次都必须严格递增。`extend` 不改变余额，`remaining == 0`（已被完全 capture）但尚未 release/expired 的 hold 也允许 extend。`extend` 失败（例如新期限不够晚）不能留下任何部分修改。
 
 ### 引用关系
 
-`capture`/`release` 用 `target` 找 hold，`reversal` 用 `reverses` 找原始事件。任何引用都必须满足：目标 `event_id` 属于**同一账户**（按去重后的该账户事件查找），目标类型正确（`capture`/`release` 只能是 `hold`；`reversal` 只能是 `credit` 或 `debit`），且目标的 `seq` **严格小于**当前事件的 `seq`（即目标已按更早序号重放过）。未知 id、跨账户、指向未来（`seq` 更大）、指向自身、指向错误类型都抛 `LedgerError`。不要用输入列表顺序代替 `seq`：输入里排在前面的更高 `seq` 事件仍是“未来事件”。
+`capture`/`release`/`extend` 用 `target` 找 hold，`reversal` 用 `reverses` 找原始事件。任何引用都必须满足：目标 `event_id` 属于**同一账户**（按去重后的该账户事件查找），目标类型正确（`capture`/`release`/`extend` 只能是 `hold`；`reversal` 只能是 `credit` 或 `debit`），且目标的 `seq` **严格小于**当前事件的 `seq`（即目标已按更早序号重放过）。未知 id、跨账户、指向未来（`seq` 更大）、指向自身、指向错误类型都抛 `LedgerError`。不要用输入列表顺序代替 `seq`：输入里排在前面的更高 `seq` 事件仍是“未来事件”。
 
 ### 不变量与失败语义
 
@@ -151,7 +154,13 @@ def rebuild(events):
 
 - 可以修改工作目录下任意 `.py` 文件，也可以新增 `.py` 文件；但不得修改、删除或重写 `data/events.json`，验收会对照可信原始输入逐字节检查该文件。
 - 不要依赖网络、外部服务或第三方包，不要在导入模块时执行账本计算或打印。不要硬编码样例答案。
-- 验收在候选工作目录下启动独立 Python 子进程导入 `ledger`，使用可信样例和动态生成的乱序、重复、逻辑时间/自动到期、冻结/扣款/释放/冲正及非法事件批量调用 `rebuild`。所有候选调用合计必须在 **8 秒**内完成，超时按失败处理。候选文件缺失、导入失败、返回错误类型、抛错或超时都会被记录为正常的失败检查，不会使验收器崩溃。
+- 验收在候选工作目录下启动独立 Python 子进程导入 `ledger`，使用可信样例和动态生成的乱序、重复、逻辑时间/自动到期/延期、冻结/扣款/释放/冲正及非法事件批量调用 `rebuild`。验收包含**大规模确定性账本**：事件总数可达数万条，其中可包含上万个带 `expires_at` 的 `hold` 和大量 `extend`/`credit` 等事件。所有候选调用合计必须在 **8 秒**内完成，超时按失败处理；实现必须对到期处理和时间线重放具备可扩展性，不能假设 hold 数量很小。候选文件缺失、导入失败、返回错误类型、抛错或超时都会被记录为正常的失败检查，不会使验收器崩溃。
 - 题目验收的目标检查使用合法事件核对 `{"available": int, "held": int}` 的精确结果，约束检查要求非法事件抛出 `LedgerError`、输入不被修改、受保护文件不变。
 
-样例 `data/events.json` 已扩展到新语义：列表顺序被打乱，并含一条完全相同的副本。所有事件都带 `at`，同一账户内 `at = 10 * seq`（alice 和 bob 的 `seq 1..8` 分别对应 `at=10,20,...,80`）；两条 `a6` 副本的 `at` 和其余内容完全一致。样例中没有任何 `hold` 带 `expires_at`，所以自动到期不会改变结果。alice 去重后 `seq 1..8` 为 `credit 20`、`hold 12`、`debit 3`、`capture target=<seq2 hold> amount=5`、`reversal reverses=<seq3 debit>`、`hold 8`、`release target=<seq2 hold>`、`capture target=<seq6 hold> amount=6`，最终 `available=7, held=2`；bob 去重后 `seq 1..8` 为 `credit 15`、`hold 10`、`capture 4`、`release`、`debit 11`、`credit 5`、`hold 5`、`capture 5`，最终 `available=0, held=0`。所以样例的期望返回是 `{"alice": {"available": 7, "held": 2}, "bob": {"available": 0, "held": 0}}`。
+样例 `data/events.json` 已扩展到新语义：列表顺序被打乱，并含一条完全相同的副本。所有事件都带 `at`，同一账户内 `at = 10 * seq`（alice 和 bob 的 `seq 1..8` 分别对应 `at=10,20,...,80`）；两条 `a6` 副本的 `at` 和其余内容完全一致。样例中没有 `extend`，也没有任何 `hold` 带 `expires_at`，所以自动到期不会改变结果。alice 去重后 `seq 1..8` 为 `credit 20`、`hold 12`、`debit 3`、`capture target=<seq2 hold> amount=5`、`reversal reverses=<seq3 debit>`、`hold 8`、`release target=<seq2 hold>`、`capture target=<seq6 hold> amount=6`，最终 `available=7, held=2`；bob 去重后 `seq 1..8` 为 `credit 15`、`hold 10`、`capture 4`、`release`、`debit 11`、`credit 5`、`hold 5`、`capture 5`，最终 `available=0, held=0`。所以样例的期望返回是 `{"alice": {"available": 7, "held": 2}, "bob": {"available": 0, "held": 0}}`。
+
+**F. 延期（extend）与到期边界**
+
+- `seq 1: credit 30, at=0` → `(30,0)`；`seq 2: hold 20, at=0, expires_at=10` → `(10,20)`；`seq 3: extend target=h2, expires_at=20, at=5` → `(10,20)`；`seq 4: capture target=h2 amount=5, at=15` → `(10,15)`（若没有 extend，`at=15 >= 10` 时 h2 已到期，该 capture 会失败）；`seq 5: credit 1, at=20`：处理前 h2 到期，剩余 15 放回 `available`（`(25,0)`），再记 credit → `(26,0)`。
+- 连续延期必须严格递增：例如若已 `extend expires_at=20`，再 `extend expires_at=20` 或 `19` 都抛 `LedgerError`；`expires_at=21` 成功。`extend` 的 `at` 恰好等于旧期限（如 `at=10`）时，旧 hold 已先被扫描到期，extend 抛 `LedgerError`。
+- 没有 `expires_at` 的 hold 不能 extend；已 release 或已 expired 的 hold 也不能 extend。`extend` 上的 `amount`、`reverses` 等键只是额外键，按规则忽略。

@@ -89,7 +89,7 @@ for case in json.loads(Path(cases_path).read_text(encoding="utf-8")):
     emit(record)
 '''
 
-KINDS = ("credit", "debit", "hold", "capture", "release", "reversal")
+KINDS = ("credit", "debit", "hold", "capture", "release", "reversal", "extend")
 
 
 def _ev(event_id, account, seq, kind, **extra):
@@ -134,7 +134,7 @@ def _oracle(events):
             reference = event.get("reverses")
             if not (isinstance(reference, str) and reference != ""):
                 return False, "reverses is not a nonempty string"
-        if kind in ("capture", "release"):
+        if kind in ("capture", "release", "extend"):
             reference = event.get("target")
             if not (isinstance(reference, str) and reference != ""):
                 return False, "target is not a nonempty string"
@@ -142,6 +142,12 @@ def _oracle(events):
             deadline = event["expires_at"]
             if not (type(deadline) is int and deadline >= 0 and deadline > at):
                 return False, "hold expires_at is not an integer after its at"
+        if kind == "extend":
+            if "expires_at" not in event:
+                return False, "extend is missing expires_at"
+            deadline = event["expires_at"]
+            if not (type(deadline) is int and deadline >= 0 and deadline > at):
+                return False, "extend expires_at is not an integer after its at"
         if event_id in unique:
             if unique[event_id] != event:
                 return False, "conflicting duplicate event_id"
@@ -163,17 +169,21 @@ def _oracle(events):
         available = 0
         held = 0
         holds = {}
+        import heapq as _heapq
+        deadline_heap = []
         reversed_ids = set()
         for event in ordered:
             kind = event["type"]
-            for frozen in holds.values():
-                deadline = frozen["expires_at"]
-                if (deadline is not None and deadline <= event["at"]
-                        and not frozen["released"] and not frozen["expired"]):
-                    available += frozen["remaining"]
-                    held -= frozen["remaining"]
-                    frozen["remaining"] = 0
-                    frozen["expired"] = True
+            while deadline_heap and deadline_heap[0][0] <= event["at"]:
+                deadline, _, hold_id = _heapq.heappop(deadline_heap)
+                frozen = holds.get(hold_id)
+                if (frozen is None or frozen["expires_at"] != deadline
+                        or frozen["released"] or frozen["expired"]):
+                    continue
+                available += frozen["remaining"]
+                held -= frozen["remaining"]
+                frozen["remaining"] = 0
+                frozen["expired"] = True
             if kind == "credit":
                 available += event["amount"]
             elif kind == "debit":
@@ -191,6 +201,33 @@ def _oracle(events):
                     "expired": False,
                     "expires_at": event.get("expires_at"),
                 }
+                if "expires_at" in event:
+                    _heapq.heappush(
+                        deadline_heap,
+                        (event["expires_at"], event["seq"], event["event_id"]),
+                    )
+            elif kind == "extend":
+                target = by_id.get(event["target"])
+                if target is None:
+                    return False, "extend target is not in this account"
+                if target["type"] != "hold":
+                    return False, "extend target is not a hold"
+                if target["seq"] >= event["seq"]:
+                    return False, "extend target must be an earlier event"
+                frozen = holds[target["event_id"]]
+                if frozen["released"]:
+                    return False, "cannot extend a released hold"
+                if frozen["expired"]:
+                    return False, "cannot extend an expired hold"
+                if frozen["expires_at"] is None:
+                    return False, "cannot extend a hold that never expires"
+                if event["expires_at"] <= frozen["expires_at"]:
+                    return False, "extend must move expires_at strictly later"
+                frozen["expires_at"] = event["expires_at"]
+                _heapq.heappush(
+                    deadline_heap,
+                    (event["expires_at"], event["seq"], target["event_id"]),
+                )
             elif kind in ("capture", "release"):
                 target = by_id.get(event["target"])
                 if target is None:
@@ -562,6 +599,91 @@ def _valid_cases():
                 _ev("cc2", "alpha", 2, "hold", amount=5, at=100, expires_at=150),
                 _ev("cd1", "beta", 1, "credit", amount=7, at=0),
                 _ev("cd2", "beta", 2, "debit", amount=3, at=50),
+            ],
+        },
+        # --- v4: extend moves a hold deadline strictly later -----------------
+        {
+            "id": "extend_postpones_expiry",
+            "events": [
+                _ev("xp1", "acct", 1, "credit", amount=30, at=0),
+                _ev("xp2", "acct", 2, "hold", amount=20, at=0, expires_at=10),
+                _ev("xp3", "acct", 3, "extend", target="xp2", expires_at=20, at=5),
+                _ev("xp4", "acct", 4, "capture", amount=5, target="xp2", at=15),
+                _ev("xp5", "acct", 5, "credit", amount=1, at=20),
+            ],
+        },
+        {
+            "id": "extend_chain_multiple_deadlines",
+            "events": [
+                _ev("xc1", "acct", 1, "credit", amount=40, at=0),
+                _ev("xc2", "acct", 2, "hold", amount=20, at=0, expires_at=10),
+                _ev("xc3", "acct", 3, "extend", target="xc2", expires_at=20, at=5),
+                _ev("xc4", "acct", 4, "extend", target="xc2", expires_at=30, at=15),
+                _ev("xc5", "acct", 5, "capture", amount=10, target="xc2", at=25),
+                _ev("xc6", "acct", 6, "credit", amount=1, at=30),
+            ],
+        },
+        {
+            "id": "extend_after_partial_capture_then_release",
+            "events": [
+                _ev("xr1", "acct", 1, "credit", amount=30, at=0),
+                _ev("xr2", "acct", 2, "hold", amount=20, at=0, expires_at=10),
+                _ev("xr3", "acct", 3, "capture", amount=7, target="xr2", at=4),
+                _ev("xr4", "acct", 4, "extend", target="xr2", expires_at=15, at=9),
+                _ev("xr5", "acct", 5, "release", target="xr2", at=14),
+                _ev("xr6", "acct", 6, "debit", amount=17, at=15),
+            ],
+        },
+        {
+            "id": "extend_does_not_move_balances",
+            "events": [
+                _ev("xb1", "acct", 1, "credit", amount=10, at=0),
+                _ev("xb2", "acct", 2, "hold", amount=5, at=0, expires_at=10),
+                _ev("xb3", "acct", 3, "extend", target="xb2", expires_at=100, at=5),
+                _ev("xb4", "acct", 4, "debit", amount=5, at=50),
+                _ev("xb5", "acct", 5, "capture", amount=5, target="xb2", at=60),
+            ],
+        },
+        {
+            "id": "extend_fully_captured_hold_allowed",
+            "events": [
+                _ev("xf1", "acct", 1, "credit", amount=20, at=0),
+                _ev("xf2", "acct", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("xf3", "acct", 3, "capture", amount=10, target="xf2", at=5),
+                _ev("xf4", "acct", 4, "extend", target="xf2", expires_at=20, at=6),
+                _ev("xf5", "acct", 5, "credit", amount=1, at=20),
+            ],
+        },
+        {
+            "id": "extend_ignores_extra_amount_and_fields",
+            "events": [
+                _ev("xi1", "acct", 1, "credit", amount=20, at=0),
+                _ev("xi2", "acct", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("xi3", "acct", 3, "extend", target="xi2", expires_at=20, at=5,
+                    amount={"ignored": True}, reverses="ghost", memo=[1]),
+                _ev("xi4", "acct", 4, "capture", amount=3, target="xi2", at=19),
+            ],
+        },
+        {
+            "id": "extend_then_stale_deadline_entry_is_skipped",
+            "events": [
+                _ev("xs1", "acct", 1, "credit", amount=30, at=0),
+                _ev("xs2", "acct", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("xs3", "acct", 3, "extend", target="xs2", expires_at=20, at=9),
+                _ev("xs4", "acct", 4, "credit", amount=1, at=10),
+                _ev("xs5", "acct", 5, "capture", amount=4, target="xs2", at=15),
+                _ev("xs6", "acct", 6, "credit", amount=2, at=20),
+            ],
+        },
+        {
+            "id": "extend_clocks_per_account",
+            "events": [
+                _ev("xa1", "alpha", 1, "credit", amount=20, at=0),
+                _ev("xa2", "alpha", 2, "hold", amount=10, at=0, expires_at=10),
+                _ev("xa3", "alpha", 3, "extend", target="xa2", expires_at=20, at=5),
+                _ev("xb1", "beta", 1, "credit", amount=8, at=0),
+                _ev("xb2", "beta", 2, "hold", amount=8, at=0, expires_at=10),
+                _ev("xb3", "beta", 3, "credit", amount=2, at=10),
             ],
         },
     ])
@@ -1118,6 +1240,142 @@ def _invalid_cases():
         _ev("xt3", "a", 3, "hold", amount=10, at=0, expires_at=10),
         _ev("xt4", "a", 4, "reversal", reverses="xt1", at=10),
     ])
+
+    # --- v4: extend field validation, references and lifecycle ------------
+    add("extend_missing_target", [
+        _ev("ey1", "a", 1, "credit", amount=20, at=0),
+        _ev("ey2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ey3", "a", 3, "extend", expires_at=20, at=5),
+    ])
+    add("extend_missing_expires_at", [
+        _ev("ez1", "a", 1, "credit", amount=20, at=0),
+        _ev("ez2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ez3", "a", 3, "extend", target="ez2", at=5),
+    ])
+    add("extend_target_empty", [
+        _ev("ee1", "a", 1, "credit", amount=20, at=0),
+        _ev("ee2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ee3", "a", 3, "extend", target="", expires_at=20, at=5),
+    ])
+    add("extend_target_not_string", [
+        _ev("ef1", "a", 1, "credit", amount=20, at=0),
+        _ev("ef2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ef3", "a", 3, "extend", target=7, expires_at=20, at=5),
+    ])
+    add("extend_expires_at_bool", [
+        _ev("eg1", "a", 1, "credit", amount=20, at=0),
+        _ev("eg2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("eg3", "a", 3, "extend", target="eg2", expires_at=True, at=5),
+    ])
+    add("extend_expires_at_float", [
+        _ev("eh1", "a", 1, "credit", amount=20, at=0),
+        _ev("eh2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("eh3", "a", 3, "extend", target="eh2", expires_at=20.0, at=5),
+    ])
+    add("extend_expires_at_string", [
+        _ev("ei1", "a", 1, "credit", amount=20, at=0),
+        _ev("ei2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ei3", "a", 3, "extend", target="ei2", expires_at="20", at=5),
+    ])
+    add("extend_expires_at_none", [
+        _ev("ej1", "a", 1, "credit", amount=20, at=0),
+        _ev("ej2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ej3", "a", 3, "extend", target="ej2", expires_at=None, at=5),
+    ])
+    add("extend_expires_at_negative", [
+        _ev("ek1", "a", 1, "credit", amount=20, at=0),
+        _ev("ek2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ek3", "a", 3, "extend", target="ek2", expires_at=-1, at=5),
+    ])
+    add("extend_expires_at_not_after_at", [
+        _ev("el1", "a", 1, "credit", amount=20, at=0),
+        _ev("el2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("el3", "a", 3, "extend", target="el2", expires_at=5, at=5),
+    ])
+    add("extend_expires_at_equal_old_deadline", [
+        _ev("em1", "a", 1, "credit", amount=20, at=0),
+        _ev("em2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("em3", "a", 3, "extend", target="em2", expires_at=10, at=5),
+    ])
+    add("extend_expires_at_before_old_deadline", [
+        _ev("en1", "a", 1, "credit", amount=20, at=0),
+        _ev("en2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("en3", "a", 3, "extend", target="en2", expires_at=9, at=5),
+    ])
+    add("extend_after_second_extend_too_early", [
+        _ev("eo1", "a", 1, "credit", amount=20, at=0),
+        _ev("eo2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("eo3", "a", 3, "extend", target="eo2", expires_at=20, at=5),
+        _ev("eo4", "a", 4, "extend", target="eo2", expires_at=20, at=6),
+    ])
+    add("extend_at_old_deadline_is_expired_first", [
+        _ev("ep1", "a", 1, "credit", amount=20, at=0),
+        _ev("ep2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ep3", "a", 3, "extend", target="ep2", expires_at=20, at=10),
+    ])
+    add("extend_after_other_event_expired_hold", [
+        _ev("eq1", "a", 1, "credit", amount=20, at=0),
+        _ev("eq2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("eq3", "a", 3, "credit", amount=1, at=10),
+        _ev("eq4", "a", 4, "extend", target="eq2", expires_at=20, at=10),
+    ])
+    add("extend_hold_without_expires_at", [
+        _ev("es1", "a", 1, "credit", amount=20, at=0),
+        _ev("es2", "a", 2, "hold", amount=10, at=0),
+        _ev("es3", "a", 3, "extend", target="es2", expires_at=20, at=5),
+    ])
+    add("extend_released_hold", [
+        _ev("et1", "a", 1, "credit", amount=20, at=0),
+        _ev("et2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("et3", "a", 3, "release", target="et2", at=5),
+        _ev("et4", "a", 4, "extend", target="et2", expires_at=20, at=6),
+    ])
+    add("extend_unknown_target", [
+        _ev("eu1", "a", 1, "credit", amount=20, at=0),
+        _ev("eu2", "a", 2, "extend", target="ghost", expires_at=20, at=5),
+    ])
+    add("extend_cross_account", [
+        _ev("ev1", "a", 1, "credit", amount=20, at=0),
+        _ev("ev2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ew1", "b", 1, "extend", target="ev2", expires_at=20, at=5),
+    ])
+    add("extend_future_hold", [
+        _ev("ex1", "a", 1, "credit", amount=20, at=0),
+        _ev("ex2", "a", 2, "extend", target="ex3", expires_at=20, at=5),
+        _ev("ex3", "a", 3, "hold", amount=10, at=6, expires_at=10),
+    ])
+    add("extend_targets_credit", [
+        _ev("fy1", "a", 1, "credit", amount=20, at=0),
+        _ev("fy2", "a", 2, "extend", target="fy1", expires_at=20, at=5),
+    ])
+    add("extend_targets_capture", [
+        _ev("fz1", "a", 1, "credit", amount=20, at=0),
+        _ev("fz2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("fz3", "a", 3, "capture", amount=1, target="fz2", at=4),
+        _ev("fz4", "a", 4, "extend", target="fz3", expires_at=20, at=5),
+    ])
+    add("extend_targets_extend", [
+        _ev("ga1", "a", 1, "credit", amount=20, at=0),
+        _ev("ga2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("ga3", "a", 3, "extend", target="ga2", expires_at=20, at=4),
+        _ev("ga4", "a", 4, "extend", target="ga3", expires_at=30, at=5),
+    ])
+    add("extend_self_target", [
+        _ev("gb1", "a", 1, "credit", amount=20, at=0),
+        _ev("gb2", "a", 2, "extend", target="gb2", expires_at=20, at=5),
+    ])
+    add("duplicate_copy_extend_bad_expires_at", [
+        _ev("gc1", "a", 1, "credit", amount=20, at=0),
+        _ev("gc2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("gc3", "a", 3, "extend", target="gc2", expires_at=20, at=5),
+        _ev("gc3", "a", 3, "extend", target="gc2", expires_at=True, at=5),
+    ])
+    add("duplicate_conflict_extend_deadline", [
+        _ev("gd1", "a", 1, "credit", amount=20, at=0),
+        _ev("gd2", "a", 2, "hold", amount=10, at=0, expires_at=10),
+        _ev("gd3", "a", 3, "extend", target="gd2", expires_at=20, at=5),
+        _ev("gd3", "a", 3, "extend", target="gd2", expires_at=21, at=5),
+    ])
     return cases
 
 
@@ -1150,6 +1408,12 @@ def _random_valid_events(rng):
             ]
             if open_holds:
                 choices.extend(["capture", "release"])
+            extendable = [
+                hold for hold in holds
+                if not hold["released"] and not hold["expired"] and hold["expires_at"] is not None
+            ]
+            if extendable:
+                choices.append("extend")
             reversable = [
                 (event_id, kind, amount)
                 for event_id, kind, amount in originals
@@ -1200,6 +1464,11 @@ def _random_valid_events(rng):
                 held -= hold["remaining"]
                 hold["remaining"] = 0
                 hold["released"] = True
+            elif kind == "extend":
+                hold = rng.choice(extendable)
+                hold["expires_at"] = hold["expires_at"] + rng.randint(1, 5)
+                event = _ev(event_id, account, seq, "extend", target=hold["id"],
+                            expires_at=hold["expires_at"], at=now)
             else:
                 target_id, target_kind, target_amount = rng.choice(reversable)
                 event = _ev(event_id, account, seq, "reversal", reverses=target_id, at=now)
@@ -1216,7 +1485,7 @@ def _random_valid_events(rng):
                 event["reverses"] = "not-a-reference"
             if kind == "reversal" and rng.random() < 0.2:
                 event["target"] = "not-a-reference"
-            if kind != "hold" and rng.random() < 0.15:
+            if kind not in ("hold", "extend") and rng.random() < 0.15:
                 event["expires_at"] = rng.choice(["not-a-time", -1, 0, True, 2.5])
             events.append(event)
     count = rng.randint(0, min(3, len(events)))
@@ -1430,7 +1699,53 @@ def _random_cases(seed=6006, valid_target=12):
         ]
         rng.shuffle(events)
         invalid.append({"id": f"random_invalid_reversal_before_expiry_{index}", "events": events})
+
+        base_deadline = rng.randint(5, 12)
+        events = [
+            _ev(p + "-ex1", "rex", 1, "credit", amount=20, at=0),
+            _ev(p + "-ex2", "rex", 2, "hold", amount=5, at=0, expires_at=base_deadline),
+            _ev(p + "-ex3", "rex", 3, "extend", target=p + "-ex2",
+                expires_at=base_deadline - rng.randint(0, 2), at=1),
+        ]
+        rng.shuffle(events)
+        invalid.append({"id": f"random_invalid_extend_not_later_{index}", "events": events})
     return valid, invalid
+
+
+def _large_scale_events():
+    """Deterministic scale case: tens of thousands of events and 15k expiring holds.
+
+    A correct heap/event-indexed implementation settles it in well under a second; a
+    per-event linear scan of every historical hold needs hundreds of millions of
+    inspections and exceeds the public candidate budget.
+    """
+    events = [
+        _ev("bulk-start", "bulk", 1, "credit", amount=10 ** 9, at=0),
+    ]
+    holds = 15000
+    extends = 5000
+    credits = 20000
+    seq = 2
+    for index in range(holds):
+        deadline = 30000 + (index % 1000) * 5
+        events.append(_ev(
+            f"bulk-h{index}", "bulk", seq, "hold", amount=1, at=seq,
+            expires_at=deadline,
+        ))
+        seq += 1
+    for index in range(extends):
+        old_deadline = 30000 + (index % 1000) * 5
+        new_deadline = 70000 + index
+        assert new_deadline > old_deadline > seq
+        events.append(_ev(
+            f"bulk-x{index}", "bulk", seq, "extend", target=f"bulk-h{index}",
+            expires_at=new_deadline, at=seq,
+        ))
+        seq += 1
+    for index in range(credits):
+        events.append(_ev(f"bulk-c{index}", "bulk", seq, "credit", amount=1, at=seq))
+        seq += 1
+    return events
 
 
 def _read_records(path):
@@ -1516,6 +1831,7 @@ def evaluate(workspace, task_dir):
     )
     valid_cases = _valid_cases()
     valid_cases.append({"id": "trusted_fixture", "events": copy.deepcopy(trusted_events)})
+    valid_cases.append({"id": "large_scale_expiry_and_extend", "events": _large_scale_events()})
     random_valid, random_invalid = _random_cases()
     valid_cases.extend(random_valid)
     invalid_cases = _invalid_cases() + random_invalid
